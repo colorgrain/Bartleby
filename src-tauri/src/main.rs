@@ -309,7 +309,22 @@ fn init_logging() {
 
 fn main() {
     init_logging();
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    // One Bartleby at a time: each instance keeps the whole settings in memory
+    // and rewrites settings.json, so a second one would undo the first one's
+    // changes. Launching it again brings the running window to the front.
+    // Must be the first plugin registered. Not in debug builds, so that
+    // `npm run dev` works next to the installed application.
+    if !cfg!(debug_assertions) {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }));
+    }
+    builder
         // Register the dialog plugin (enables window.__TAURI__.dialog in JavaScript).
         // Without this, folder picker dialogs cannot be opened from JS.
         .plugin(tauri_plugin_dialog::init())

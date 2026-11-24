@@ -170,6 +170,12 @@ tauri-plugin-dialog        = "2"
 # - Windows : Toast Notifications (Action Center)
 tauri-plugin-notification  = "2"
 
+# tauri-plugin-single-instance: launching Bartleby twice shows the running window
+# (two instances would overwrite each other's settings.json).
+# - Linux: D-Bus session name (no session bus → launches normally)
+# - macOS: Unix socket; Windows: named mutex
+tauri-plugin-single-instance = "2"
+
 # ── dirs: platform-appropriate config directory ───────────────────────────────
 #
 # The `dirs` crate provides functions that return the correct path for storing

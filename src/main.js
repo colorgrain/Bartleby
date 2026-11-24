@@ -456,12 +456,14 @@ document.getElementById('ap-name-ok').addEventListener('click', async function()
     saveAppearance();
 });
 
-// An unsaved colour preview is discarded whenever the settings window closes
-// (it has many close paths, so watch its `hidden` class instead).
+// When the settings window closes, an unsaved colour preview is discarded and a
+// pending Report tweaks change is written (it has many close paths, so watch
+// its `hidden` class instead).
 new MutationObserver(function() {
     if (settingsOverlay.classList.contains('hidden')) {
         showNameRow(false);
         if (apPreview) { apPreview = null; reapplyAppearance(); }
+        flushReportFields();
     }
 }).observe(settingsOverlay, { attributes: true, attributeFilter: ['class'] });
 
@@ -568,7 +570,7 @@ document.querySelectorAll('.settings-tab-btn').forEach(function(btn) {
     if (card) card.addEventListener('scroll', function() { if (!pop.classList.contains('hidden')) place(); });
 })();
 
-// Close buttons (Appearance + About tabs have a "Close" button).
+// Close buttons (Appearance, Report tweaks and About tabs).
 document.querySelectorAll('.settings-close-btn').forEach(function(btn) {
     btn.addEventListener('click', function() { settingsOverlay.classList.add('hidden'); });
 });
@@ -591,74 +593,64 @@ function populateReportFields() {
     if (chkOpenEl) chkOpenEl.checked = currentSettings.open_dest || false;
 }
 
-// Logo picker — Browse.
-var logoBtn = document.getElementById('s-logo-btn');
-if (logoBtn) {
-    logoBtn.addEventListener('click', async function() {
-        try {
-            var path = await window.__TAURI__.dialog.open({
-                filters: [{ name: 'Image', extensions: ['png', 'jpg', 'jpeg'] }],
-                multiple:  false,
-                directory: false,
-            });
-            if (path) {
-                currentSettings.logo_path = path;
-                var logoEl = document.getElementById('s-logo');
-                if (logoEl) logoEl.value = path;
-                await invoke('save_settings', { newSettings: currentSettings });
-            }
-        } catch(e) {
-            console.warn('Logo picker failed:', e);
-        }
-    });
-}
+// Every control of the Report tweaks tab is saved as soon as it changes: there
+// is no Save button, so closing the settings in any way never loses an edit.
+// The in-memory settings follow each keystroke; the disk write waits until
+// typing pauses.
+var reportSaveTimer = null;
 
-// Logo picker — Clear.
-var logoClear = document.getElementById('s-logo-clear');
-if (logoClear) {
-    logoClear.addEventListener('click', async function() {
-        if (currentSettings) currentSettings.logo_path = '';
-        var logoEl = document.getElementById('s-logo');
-        if (logoEl) logoEl.value = '';
-        await invoke('save_settings', { newSettings: currentSettings })
-            .catch(function(e) { console.error('save_settings:', e); });
-    });
-}
-
-// Accent colour picker — live save.
-var accentEl = document.getElementById('s-accent1');
-if (accentEl) {
-    accentEl.addEventListener('change', async function() {
-        if (!currentSettings) return;
-        currentSettings.accent_color_1 = accentEl.value.toUpperCase();
-        await persistSettings();
-    });
-}
-
-// Report tweaks — Cancel.
-document.getElementById('settings-cancel').addEventListener('click', function() {
-    settingsOverlay.classList.add('hidden');
-});
-
-// Report tweaks — Save.
-document.getElementById('settings-save').addEventListener('click', async function() {
+function saveReportFieldsSoon() {
     if (!currentSettings) return;
     currentSettings.project_title = document.getElementById('s-project').value;
     currentSettings.company       = document.getElementById('s-company').value;
     currentSettings.contact_name  = document.getElementById('s-contact').value;
     currentSettings.email         = document.getElementById('s-email').value;
     currentSettings.phone         = document.getElementById('s-phone').value;
-    var logoEl = document.getElementById('s-logo');
-    if (logoEl) currentSettings.logo_path = logoEl.value;
-    var a1 = document.getElementById('s-accent1');
-    if (a1) currentSettings.accent_color_1 = a1.value.toUpperCase();
-    document.querySelectorAll('[data-col]').forEach(function(cb) {
+    currentSettings.logo_path      = document.getElementById('s-logo').value;
+    currentSettings.accent_color_1 = document.getElementById('s-accent1').value.toUpperCase();
+    document.querySelectorAll('#stab-report [data-col]').forEach(function(cb) {
         currentSettings[cb.dataset.col] = cb.checked;
     });
-    var chkOpenEl = document.getElementById('chk-open');
-    if (chkOpenEl) currentSettings.open_dest = chkOpenEl.checked;
+    currentSettings.open_dest = document.getElementById('chk-open').checked;
+    clearTimeout(reportSaveTimer);
+    reportSaveTimer = setTimeout(flushReportFields, 400);
+}
+
+// Writes a pending change now (settings closed, application quitting).
+async function flushReportFields() {
+    if (reportSaveTimer === null) return;
+    clearTimeout(reportSaveTimer);
+    reportSaveTimer = null;
     await persistSettings();
-    settingsOverlay.classList.add('hidden');
+}
+
+document.getElementById('stab-report').addEventListener('input',  saveReportFieldsSoon);
+document.getElementById('stab-report').addEventListener('change', saveReportFieldsSoon);
+
+// %project shown in the folder previews follows the new title.
+document.getElementById('s-project').addEventListener('change', function() { refreshPreviewSoon(); });
+
+// Logo picker — Browse.
+document.getElementById('s-logo-btn').addEventListener('click', async function() {
+    try {
+        var path = await window.__TAURI__.dialog.open({
+            filters: [{ name: 'Image', extensions: ['png', 'jpg', 'jpeg'] }],
+            multiple:  false,
+            directory: false,
+        });
+        if (path) {
+            document.getElementById('s-logo').value = path;
+            saveReportFieldsSoon();
+        }
+    } catch(e) {
+        console.warn('Logo picker failed:', e);
+    }
+});
+
+// Logo picker — Clear.
+document.getElementById('s-logo-clear').addEventListener('click', function() {
+    document.getElementById('s-logo').value = '';
+    saveReportFieldsSoon();
 });
 
 // ── Job queue management ──────────────────────────────────────────────────────
@@ -1428,6 +1420,7 @@ cancelBtn.addEventListener('click', async function() {
                 userCancelledQueue = true;
                 try { await invoke('cancel_copy'); } catch(e) {}
             }
+            await flushReportFields();
             try { await invoke('quit_app'); } catch(e) {}
         });
     } catch(e) { console.warn('close guard setup failed:', e); }
