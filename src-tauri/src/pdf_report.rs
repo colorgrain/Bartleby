@@ -543,6 +543,10 @@ pub fn write_pdf(
         sort_key_for_rel(&entries[a].2).cmp(&sort_key_for_rel(&entries[b].2))
     });
 
+    // Hash column layout, the same for every row (see hash_layout).
+    let hash_w = col_widths(settings, hash_col).last().copied().unwrap_or(0.0) - 1.0;
+    let hash_style = hash_layout(entries.iter().map(|e| e.1.as_str()), hash_w, FS_CELL, 3.5);
+
     let mut current_dir: Option<String> = None; // tracks the last-drawn directory
     let mut file_row_i:  usize = 0;             // counts file rows for alternating bg
 
@@ -650,13 +654,14 @@ pub fn write_pdf(
                     crate::pdf_fonts::put_text(&layer, &line1, FS_CELL, Mm(tx), Mm(ty), &font_reg);
                 }
             } else if !hash_col.is_empty() && idx + 1 == cols.len() && !val.is_empty() {
-                // Hash column: full digest, on two lines / smaller font if needed.
-                let (fs, lines) = layout_hash(val, *w - 1.0, FS_CELL, 3.5);
-                if lines.len() == 1 {
-                    crate::pdf_fonts::put_text(&layer, &lines[0], fs, Mm(tx), Mm(ty), &font_reg);
+                // Hash column: full digest, same layout on every row.
+                let (fs, split) = hash_style;
+                if split {
+                    let (l1, l2) = split_hash(val);
+                    crate::pdf_fonts::put_text(&layer, &l1, fs, Mm(tx), Mm(ty + 2.2), &font_reg);
+                    crate::pdf_fonts::put_text(&layer, &l2, fs, Mm(tx), Mm(ty - 1.5), &font_reg);
                 } else {
-                    crate::pdf_fonts::put_text(&layer, &lines[0], fs, Mm(tx), Mm(ty + 2.2), &font_reg);
-                    crate::pdf_fonts::put_text(&layer, &lines[1], fs, Mm(tx), Mm(ty - 1.5), &font_reg);
+                    crate::pdf_fonts::put_text(&layer, val, fs, Mm(tx), Mm(ty), &font_reg);
                 }
             } else if val.contains('\n') {
                 let mut parts = val.splitn(2, '\n');
@@ -927,14 +932,29 @@ mod tests {
 
     #[test]
     fn hashes_are_never_cut_and_fit_their_column() {
-        use super::{layout_hash, text_width_mm};
+        use super::{hash_layout, split_hash, text_width_mm};
         let c4 = format!("c4{}", "5".repeat(88));
-        let (fs, lines) = layout_hash(&c4, 40.0, 6.5, 3.5);
-        assert_eq!(lines.concat(), c4);
-        assert!(lines.iter().all(|l| text_width_mm(l, fs, false) <= 40.0 + 1e-3));
+        let (fs, split) = hash_layout([c4.as_str()].into_iter(), 40.0, 6.5, 3.5);
+        assert!(split);
+        let (l1, l2) = split_hash(&c4);
+        assert_eq!(format!("{l1}{l2}"), c4);
+        assert!([l1, l2].iter().all(|l| text_width_mm(l, fs, false) <= 40.0 + 1e-3));
         let md5 = "d41d8cd98f00b204e9800998ecf8427e";
-        let (_, lines) = layout_hash(md5, 45.0, 6.5, 3.5);
-        assert_eq!(lines, vec![md5.to_string()]);
+        assert_eq!(hash_layout([md5].into_iter(), 45.0, 6.5, 3.5), (6.5, false));
+    }
+
+    #[test]
+    fn all_hashes_of_a_report_share_one_layout() {
+        use super::{hash_layout, text_width_mm};
+        // A narrow and a wide MD5: the wide one alone decides, for both.
+        let (narrow, wide) = ("f".repeat(32), "b".repeat(32));
+        let w = text_width_mm(&wide, 6.5, false);
+        let (fs, split) = hash_layout([narrow.as_str(), wide.as_str()].into_iter(), w * 0.95, 6.5, 3.5);
+        assert!(!split && fs < 6.5 && fs >= 5.0, "{fs}");
+        let (_, split) = hash_layout([narrow.as_str(), wide.as_str()].into_iter(), w * 0.6, 6.5, 3.5);
+        assert!(split);
+        // No hash at all (every file failed).
+        assert_eq!(hash_layout(["", ""].into_iter(), 40.0, 6.5, 3.5), (6.5, false));
     }
 
     #[test]
@@ -1902,21 +1922,36 @@ fn fit_prefix_len(text: &str, col_w: f32, fs: f32) -> usize {
     n
 }
 
-/// Lays out a hash in its column: one line at `fs` if it fits, otherwise two
-/// halves with the font reduced until both fit (down to `fs_min`). A hash is
-/// never shortened: a cut digest cannot be checked by hand. Returns the font
-/// size and the lines.
-fn layout_hash(hash: &str, col_w: f32, fs: f32, fs_min: f32) -> (f32, Vec<String>) {
-    if text_width_mm(hash, fs, false) <= col_w {
-        return (fs, vec![hash.to_string()]);
+/// Smallest font at which a hash is still kept on one line; below it, the
+/// whole column goes to two lines.
+const FS_HASH_ONE_LINE_MIN: f32 = 5.0;
+
+/// Layout of the hash column, shared by every row of the report: the font size
+/// and whether hashes are split into two halves. The glyphs are not
+/// monospaced ("f" is half as wide as "b"), so deciding per row made some
+/// hashes wrap and others not in the same column. A hash is never shortened:
+/// a cut digest cannot be checked by hand.
+fn hash_layout<'a>(
+    hashes: impl Iterator<Item = &'a str>, col_w: f32, fs: f32, fs_min: f32,
+) -> (f32, bool) {
+    let (mut whole, mut half) = (0.0_f32, 0.0_f32); // widest, in mm at 1 pt
+    for h in hashes {
+        whole = whole.max(text_width_mm(h, 1.0, false));
+        let (l1, l2) = split_hash(h);
+        half = half.max(text_width_mm(&l1, 1.0, false)).max(text_width_mm(&l2, 1.0, false));
     }
+    if whole <= 0.0 { return (fs, false); }
+    if col_w / whole >= FS_HASH_ONE_LINE_MIN.min(fs) {
+        return ((col_w / whole).min(fs), false);
+    }
+    ((col_w / half).min(fs).max(fs_min), true)
+}
+
+/// The two halves of a hash shown on two lines.
+fn split_hash(hash: &str) -> (String, String) {
     let chars: Vec<char> = hash.chars().collect();
     let mid = (chars.len() + 1) / 2;
-    let l1: String = chars[..mid].iter().collect();
-    let l2: String = chars[mid..].iter().collect();
-    let widest_at_1pt = text_width_mm(&l1, 1.0, false).max(text_width_mm(&l2, 1.0, false));
-    let fit = if widest_at_1pt > 0.0 { col_w / widest_at_1pt } else { fs };
-    (fit.min(fs).max(fs_min), vec![l1, l2])
+    (chars[..mid].iter().collect(), chars[mid..].iter().collect())
 }
 
 /// Splits `text` into at most 2 lines for the Name column, returning `(line1, Option<line2>)`.
