@@ -132,7 +132,7 @@ The log file `bartleby.log` lives next to it.
 
 `#[serde(default)]` on the struct ensures forward compatibility: fields absent from older settings files are filled from `Default` without error.
 
-The Report tweaks and Variables tabs have no Save button: every change is saved (`saveSettingsSoon` / `flushSettings` in `main.js`) and can be undone (Ctrl+Z, one `makeHistory` per tab, snapshots of the whole tab). Release builds are single-instance (`tauri-plugin-single-instance`, first plugin registered), because each instance rewrites the whole `settings.json`; debug builds are not.
+The settings window closes only with Save or Cancel (one footer for every tab; a click on the backdrop does nothing, same for the job popups). Its tabs are drafts: nothing is written before Save, Cancel restores the appearance previewed live. Ctrl+Z / Ctrl+Shift+Z work in Report tweaks and Variables (`makeHistory` in `main.js`, snapshots of the whole tab). Release builds are single-instance (`tauri-plugin-single-instance`, first plugin registered), because each instance rewrites the whole `settings.json`; debug builds are not.
 
 ### Report columns
 

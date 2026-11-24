@@ -445,20 +445,21 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   flex-direction: column;
   gap:            14px;
 }
+.tab-scroll-card > * { flex-shrink: 0; }
 .tab-scroll-card::-webkit-scrollbar       { width: 6px; }
 .tab-scroll-card::-webkit-scrollbar-thumb { background: var(--scrollbar); border-radius: 3px; }
 
 /* Footer row: always visible below the scrollable card */
 .tab-footer {
   flex-shrink:     0;
+  margin-top:      12px;
+  border-top:      1px solid var(--separator);
   display:         flex;
   justify-content: flex-end;
   align-items:     center;
   gap:             10px;
   padding:         10px 16px;
 }
-
-.footer-hint { margin-right: auto; }
 
 /* ── Destination rows ─────────────────────────────────────────────────────── */
 .dest-item { display: flex; flex-direction: column; gap: 6px; }
@@ -659,6 +660,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* ── Toggle switch ────────────────────────────────────────────────────────── */
 .toggle-label {
+  position:    relative;   /* keeps the hidden checkbox inside its scroll area */
   display:     flex;
   align-items: center;
   gap:         7px;
@@ -797,6 +799,22 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   gap:             12px;
   box-shadow:      0 8px 28px var(--shadow);
 }
+/* Scrolling part of a dialog: the header and the buttons stay out of it, so
+   nothing slides behind them when the window is too small. */
+.modal-body {
+  flex:           0 1 auto;
+  min-height:     0;
+  overflow-y:     auto;
+  display:        flex;
+  flex-direction: column;
+  gap:            12px;
+  margin:         0 -8px;
+  padding:        2px 8px;
+}
+.modal-body > * { flex-shrink: 0; }
+.modal-body::-webkit-scrollbar       { width: 6px; }
+.modal-body::-webkit-scrollbar-thumb { background: var(--scrollbar); border-radius: 3px; }
+.modal-body + .modal-btn-row { flex-shrink: 0; border-top: 1px solid var(--separator); padding-top: 12px; }
 .modal-header        { font-size: 15px; font-weight: 600; text-align: center; }
 .modal-section-label {
   font-size: 10px; color: var(--text-dim);
@@ -1046,7 +1064,6 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .comment-modal {
   width:      560px;
   max-width:  96vw;
-  overflow-y: visible;
 }
 .comment-location-input {
   margin-bottom: 10px;

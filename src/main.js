@@ -313,6 +313,8 @@ async function persistSettings() {
 //   #ap-theme  Follow system | Light | Dark | custom themes → settings.theme
 //   #ap-bg / #ap-fg / #ap-text / #ap-accent  live colour preview, kept until "Save as…"
 //                                 or "Discard changes"
+// Choices show at once in this window, but are written (and sent to the verifier
+// window) only by the settings' Save button; Cancel puts the previous ones back.
 
 var apPreview = null;   // {bg, fg, text, accent} while the pickers hold unsaved colours
 var AP_COLORS = ['bg', 'fg', 'text', 'accent'];   // picker ids: #ap-<key>
@@ -376,23 +378,20 @@ async function reapplyAppearance() {
     refreshAppearanceTab();
 }
 
-async function saveAppearance() {
+// After a theme choice: the unsaved colour preview is dropped.
+async function showChosenAppearance() {
     apPreview = null;
     await reapplyAppearance();
-    await persistSettings();
-    broadcastAppearance();
 }
 
 document.getElementById('ap-skin').addEventListener('change', async function(e) {
     currentSettings.skin = e.target.value;
     await reapplyAppearance();   // keeps an unsaved colour preview
-    await persistSettings();
-    broadcastAppearance();
 });
 
 document.getElementById('ap-theme').addEventListener('change', function(e) {
     currentSettings.theme = e.target.value;
-    saveAppearance();            // picking a theme discards the unsaved preview
+    showChosenAppearance();            // picking a theme discards the unsaved preview
 });
 
 AP_COLORS.forEach(function(key) {
@@ -417,7 +416,7 @@ document.getElementById('ap-delete').addEventListener('click', async function() 
     if (!ok) return;
     currentSettings.custom_themes = customThemes().filter(function(t) { return t.name !== name; });
     currentSettings.theme = 'default';
-    saveAppearance();
+    showChosenAppearance();
 });
 
 function showNameRow(show) {
@@ -441,7 +440,7 @@ document.getElementById('ap-name').addEventListener('keydown', function(e) {
 document.getElementById('ap-name-ok').addEventListener('click', async function() {
     var name = document.getElementById('ap-name').value.trim();
     if (!name) { document.getElementById('ap-name').focus(); return; }
-    var list = customThemes();
+    var list = customThemes().slice();
     var existing = list.filter(function(t) { return t.name === name; })[0];
     if (existing) {
         var ok = await confirmDialog('Replace theme', 'A theme named "' + name + '" already exists. Replace it?', 'Replace', 'Cancel', false);
@@ -453,19 +452,8 @@ document.getElementById('ap-name-ok').addEventListener('click', async function()
     currentSettings.custom_themes = list;
     currentSettings.theme = 'custom:' + name;
     showNameRow(false);
-    saveAppearance();
+    showChosenAppearance();
 });
-
-// When the settings window closes, an unsaved colour preview is discarded and a
-// pending change is written (it has many close paths, so watch
-// its `hidden` class instead).
-new MutationObserver(function() {
-    if (settingsOverlay.classList.contains('hidden')) {
-        showNameRow(false);
-        if (apPreview) { apPreview = null; reapplyAppearance(); }
-        flushSettings();
-    }
-}).observe(settingsOverlay, { attributes: true, attributeFilter: ['class'] });
 
 // Main window title bar: drag region, window buttons, rounded frame.
 // Closing goes through window.close() → Rust CloseRequested → the
@@ -478,20 +466,80 @@ BartlebyAppearance.initChrome({
 
 // ── Settings modal ────────────────────────────────────────────────────────────
 
-// Hamburger → open settings (Appearance tab active by default).
+// Nothing is applied before Save, whatever the tab, and the window closes only
+// with Save or Cancel: a click beside it does nothing.
+var settingsBefore = null;   // content of every tab when the settings were opened
+
+function readAppearance() {
+    return JSON.parse(JSON.stringify({
+        skin: currentSettings.skin, theme: currentSettings.theme, custom_themes: customThemes(),
+    }));
+}
+
+function readSettingsTabs() {
+    return { report: readReportFields(), structure: readStructureFields(), appearance: readAppearance() };
+}
+
+function settingsDirty() {
+    return !settingsOverlay.classList.contains('hidden') && settingsBefore !== null
+        && (apPreview !== null
+            || JSON.stringify(readSettingsTabs()) !== JSON.stringify(settingsBefore));
+}
+
+// Hamburger → open settings.
 menuBtn.addEventListener('click', function() {
-    if (currentSettings) {
-        populateReportFields(); populateStructureFields(); refreshAppearanceTab();
-        // First opening: the starting point. Later: what the reopening changed
-        // (a row left without a name is not kept) can be undone too.
-        reportHistory.record(); structureHistory.record();
-    }
+    if (!currentSettings || !settingsOverlay.classList.contains('hidden')) return;
+    populateReportFields(); populateStructureFields(); refreshAppearanceTab();
+    reportHistory.reset(); structureHistory.reset();
+    settingsBefore = readSettingsTabs();
     settingsOverlay.classList.remove('hidden');
 });
 
-// Close on backdrop click.
-settingsOverlay.addEventListener('click', function(e) {
-    if (e.target === settingsOverlay) settingsOverlay.classList.add('hidden');
+function closeSettings() {
+    showNameRow(false);
+    settingsOverlay.classList.add('hidden');
+    settingsBefore = null;
+}
+
+document.getElementById('settings-cancel').addEventListener('click', function() {
+    if (settingsBefore) {
+        var changed = apPreview !== null
+            || JSON.stringify(readAppearance()) !== JSON.stringify(settingsBefore.appearance);
+        Object.assign(currentSettings, settingsBefore.appearance);
+        apPreview = null;
+        if (changed) reapplyAppearance();
+    }
+    closeSettings();
+});
+
+document.getElementById('settings-save').addEventListener('click', async function() {
+    if (!currentSettings) { closeSettings(); return; }
+    // Colours picked but not saved as a theme have nowhere to go: ask.
+    if (apPreview) {
+        var choice = await showChoice('Unsaved colours',
+            'The colours you picked are not saved as a theme.', [
+                { label: 'Back',             value: 'back' },
+                { label: 'Discard colours',  value: 'discard' },
+                { label: 'Save as a theme…', value: 'name', kind: 'suggested' },
+            ]);
+        if (choice === 'name') {
+            document.querySelector('.settings-tab-btn[data-tab="appearance"]').click();
+            showNameRow(true);
+        }
+        if (choice !== 'discard') return;
+        apPreview = null;
+        await reapplyAppearance();
+    }
+    Object.assign(currentSettings, readReportFields());
+    currentSettings.folder_var_date_format =
+        document.getElementById('s-date-format').value.trim() || '%Y-%m-%d';
+    currentSettings.folder_shoot_day  = document.getElementById('s-shoot-day').value.trim();
+    currentSettings.folder_variables  = collectFolderVars();
+    currentSettings.folder_presets    = collectStructPresets();
+    closeSettings();
+    refreshPreviewSoon();
+    await persistSettings();
+    broadcastAppearance();
 });
 
 // Tab switching.
@@ -574,11 +622,6 @@ document.querySelectorAll('.settings-tab-btn').forEach(function(btn) {
     var card = btn.closest('.tab-scroll-card');
     if (card) card.addEventListener('scroll', function() { if (!pop.classList.contains('hidden')) place(); });
 })();
-
-// Close buttons (every tab).
-document.querySelectorAll('.settings-close-btn').forEach(function(btn) {
-    btn.addEventListener('click', function() { settingsOverlay.classList.add('hidden'); });
-});
 
 // ── Report columns ────────────────────────────────────────────────────────────
 // Same columns, groups and order as report_columns.rs. The keys are fields of
@@ -671,38 +714,21 @@ buildColumnToggles(document.getElementById('s-columns'));
 buildColumnToggles(document.getElementById('rset-columns'));
 
 // Report tweaks tab — populate fields from currentSettings.
-function populateReportFields() {
-    document.getElementById('s-company').value = currentSettings.company       || '';
-    document.getElementById('s-contact').value = currentSettings.contact_name  || '';
-    document.getElementById('s-email').value   = currentSettings.email         || '';
-    document.getElementById('s-phone').value   = currentSettings.phone         || '';
-    document.getElementById('s-project').value = currentSettings.project_title || '';
+function populateReportFields() { showReportFields(currentSettings); }
+
+function showReportFields(f) {
+    document.getElementById('s-company').value = f.company       || '';
+    document.getElementById('s-contact').value = f.contact_name  || '';
+    document.getElementById('s-email').value   = f.email         || '';
+    document.getElementById('s-phone').value   = f.phone         || '';
+    document.getElementById('s-project').value = f.project_title || '';
     var logoEl = document.getElementById('s-logo');
-    if (logoEl) logoEl.value = currentSettings.logo_path || '';
+    if (logoEl) logoEl.value = f.logo_path || '';
     var a1 = document.getElementById('s-accent1');
-    if (a1) a1.value = currentSettings.accent_color_1 || '#1F9EDE';
-    setColumnToggles(document.getElementById('s-columns'), currentSettings);
+    if (a1) a1.value = f.accent_color_1 || '#1F9EDE';
+    setColumnToggles(document.getElementById('s-columns'), f);
     var chkOpenEl = document.getElementById('chk-open');
-    if (chkOpenEl) chkOpenEl.checked = currentSettings.open_dest || false;
-}
-
-// Every control of the Report tweaks and Variables tabs is saved as soon as it
-// changes: there is no Save button, so closing the settings in any way never
-// loses an edit. The in-memory settings follow each keystroke; the disk write
-// waits until typing pauses. Ctrl+Z undoes (see "Undo / redo" below).
-var settingsSaveTimer = null;
-
-function saveSettingsSoon() {
-    clearTimeout(settingsSaveTimer);
-    settingsSaveTimer = setTimeout(flushSettings, 400);
-}
-
-// Writes a pending change now (settings closed, application quitting).
-async function flushSettings() {
-    if (settingsSaveTimer === null) return;
-    clearTimeout(settingsSaveTimer);
-    settingsSaveTimer = null;
-    await persistSettings();
+    if (chkOpenEl) chkOpenEl.checked = f.open_dest || false;
 }
 
 // Content of the Report tweaks tab: fields of the Rust Settings struct.
@@ -719,25 +745,20 @@ function readReportFields() {
     }, readColumnToggles(document.getElementById('s-columns')));
 }
 
-function reportFieldsChanged(e) {
-    if (!currentSettings) return;
-    if (!reportHistory.record(typingKey(e))) return;
-    Object.assign(currentSettings, readReportFields());
-    saveSettingsSoon();
-}
+function reportFieldsChanged(e) { reportHistory.record(typingKey(e)); }
 
 document.getElementById('stab-report').addEventListener('input',  reportFieldsChanged);
 document.getElementById('stab-report').addEventListener('change', reportFieldsChanged);
 
 // ── Undo / redo (Report tweaks and Variables tabs) ────────────────────────────
-// One history per tab, kept until the application quits. A step is a snapshot
+// One history per tab, started when the settings open. A step is a snapshot
 // of the whole tab. Consecutive edits of one text field are a single step, until
 // the typing pauses for a second.
 var HISTORY_MAX   = 200;
 var TYPING_PAUSE  = 1000;   // ms
 
-// snapshot() returns the tab's content, restore(content) shows and saves it.
-function makeHistory(snapshot, restore, onChange) {
+// snapshot() returns the tab's content, restore(content) shows it.
+function makeHistory(snapshot, restore) {
     var undo = [], redo = [];
     var last = null;                    // JSON of the content shown
     var lastKey = null, lastTime = 0;   // field being typed in
@@ -748,7 +769,6 @@ function makeHistory(snapshot, restore, onChange) {
         last = from.pop();
         lastKey = null;
         restore(JSON.parse(last));
-        onChange();
     }
     return {
         // Call after any change. `key` identifies the text field being typed in
@@ -764,13 +784,16 @@ function makeHistory(snapshot, restore, onChange) {
             }
             redo = [];
             last = snap; lastKey = key || null; lastTime = now;
-            onChange();
             return true;
+        },
+        // The content shown now is the starting point.
+        reset: function() {
+            undo = []; redo = [];
+            last = JSON.stringify(snapshot());
+            lastKey = null;
         },
         undo:    function() { go(undo, redo); },
         redo:    function() { go(redo, undo); },
-        canUndo: function() { return undo.length > 0; },
-        canRedo: function() { return redo.length > 0; },
     };
 }
 
@@ -780,30 +803,8 @@ function typingKey(e) {
     return el && el.tagName === 'INPUT' && el.type !== 'checkbox' ? el : null;
 }
 
-function updateUndoButtons() {
-    [['report', reportHistory], ['structure', structureHistory]].forEach(function(pair) {
-        document.getElementById(pair[0] + '-undo').disabled = !pair[1].canUndo();
-        document.getElementById(pair[0] + '-redo').disabled = !pair[1].canRedo();
-    });
-}
-
-var reportHistory = makeHistory(readReportFields, function(fields) {
-    Object.assign(currentSettings, fields);
-    populateReportFields();
-    saveSettingsSoon();
-    refreshPreviewSoon();   // %project
-}, updateUndoButtons);
-
-var structureHistory = makeHistory(readStructureFields, function(fields) {
-    showStructureFields(fields);
-    applyStructureFields();
-}, updateUndoButtons);
-
-['report', 'structure'].forEach(function(tab) {
-    var history = tab === 'report' ? reportHistory : structureHistory;
-    document.getElementById(tab + '-undo').addEventListener('click', function() { history.undo(); });
-    document.getElementById(tab + '-redo').addEventListener('click', function() { history.redo(); });
-});
+var reportHistory    = makeHistory(readReportFields,    showReportFields);
+var structureHistory = makeHistory(readStructureFields, showStructureFields);
 
 // Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y (Cmd on macOS) on the visible tab. It replaces
 // the text field's own undo, which knows nothing of removed rows or switches.
@@ -821,9 +822,6 @@ document.addEventListener('keydown', function(e) {
     e.preventDefault();
     if (isUndo) history.undo(); else history.redo();
 });
-
-// %project shown in the folder previews follows the new title.
-document.getElementById('s-project').addEventListener('change', function() { refreshPreviewSoon(); });
 
 // Logo picker — Browse.
 document.getElementById('s-logo-btn').addEventListener('click', async function() {
@@ -1608,6 +1606,14 @@ cancelBtn.addEventListener('click', async function() {
 (async function setupCloseGuard() {
     try {
         await listen('app-close-requested', async function() {
+            // Before the copy question, whose "Quit" cancels the copy.
+            if (settingsDirty()) {
+                var quit = await confirmDialog(
+                    'Quit Bartleby?',
+                    'The settings window has changes that are not saved.',
+                    'Quit without saving', 'Stay', true);
+                if (!quit) return;
+            }
             if (copyInProgress) {
                 var ok = await confirmDialog(
                     'Quit Bartleby?',
@@ -1617,7 +1623,6 @@ cancelBtn.addEventListener('click', async function() {
                 userCancelledQueue = true;
                 try { await invoke('cancel_copy'); } catch(e) {}
             }
-            await flushSettings();
             try { await invoke('quit_app'); } catch(e) {}
         });
     } catch(e) { console.warn('close guard setup failed:', e); }
@@ -2041,12 +2046,6 @@ function confirmDialog(title, message, confirmLabel, cancelLabel, danger) {
         activeCard = null;
     });
 
-    overlay.addEventListener('click', function(e) {
-        if (e.target === overlay) {
-            overlay.classList.add('hidden');
-            activeCard = null;
-        }
-    });
 
     // Ctrl+Enter / Cmd+Enter saves
     editor.addEventListener('keydown', function(e) {
@@ -2898,13 +2897,6 @@ document.querySelectorAll('#job-ctx-menu .ctx-item').forEach(function(item) {
         overlay.classList.add('hidden');
         activeCard = null;
     });
-    overlay.addEventListener('click', function(e) {
-        if (e.target === overlay) {
-            syncJobTemplateInput(activeCard);
-            overlay.classList.add('hidden');
-            activeCard = null;
-        }
-    });
 })();
 
 // ── Per-job report settings popup ────────────────────────────────────────────
@@ -2955,13 +2947,9 @@ document.querySelectorAll('#job-ctx-menu .ctx-item').forEach(function(item) {
         overlay.classList.add('hidden');
         activeCard = null;
     });
-    overlay.addEventListener('click', function(e) {
-        if (e.target === overlay) { overlay.classList.add('hidden'); activeCard = null; }
-    });
     overlay.addEventListener('keydown', function(e) {
         // On a button (Cancel, Reset to defaults), Enter presses that button.
         if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') commit();
-        if (e.key === 'Escape') { overlay.classList.add('hidden'); activeCard = null; }
     });
 })();
 
@@ -3058,21 +3046,7 @@ function readStructureFields() {
     };
 }
 
-// Saves what the tab shows (rows without a name are not kept).
-function applyStructureFields() {
-    if (!currentSettings) return;
-    currentSettings.folder_var_date_format =
-        document.getElementById('s-date-format').value.trim() || '%Y-%m-%d';
-    currentSettings.folder_shoot_day  = document.getElementById('s-shoot-day').value.trim();
-    currentSettings.folder_variables  = collectFolderVars();
-    currentSettings.folder_presets    = collectStructPresets();
-    saveSettingsSoon();
-    refreshPreviewSoon();
-}
-
-function structureFieldsChanged(e) {
-    if (currentSettings && structureHistory.record(typingKey(e))) applyStructureFields();
-}
+function structureFieldsChanged(e) { structureHistory.record(typingKey(e)); }
 
 function addFolderVarCard(container, fvar) {
     var card = document.createElement('div');
@@ -3162,9 +3136,7 @@ function collectStructPresets() {
     // Typing, and the add / remove buttons (their own handlers run first).
     var panel = document.getElementById('stab-structure');
     panel.addEventListener('input', structureFieldsChanged);
-    panel.addEventListener('click', function(e) {
-        if (!e.target.closest('#structure-undo, #structure-redo')) structureFieldsChanged();
-    });
+    panel.addEventListener('click', function() { structureFieldsChanged(); });
 })();
 
 // ── Live structure preview tab ────────────────────────────────────────────────

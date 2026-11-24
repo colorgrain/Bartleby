@@ -269,9 +269,6 @@
           </div>
 
         </div>
-        <div class="tab-footer">
-          <button class="settings-close-btn action-btn suggested">Close</button>
-        </div>
       </div>
 
       <!-- ── Report tweaks tab ───────────────────────────────────────────── -->
@@ -340,12 +337,6 @@
           </div>
 
         </div>
-        <div class="tab-footer">
-          <span class="appearance-hint footer-hint">Changes are saved automatically</span>
-          <button id="report-undo" class="action-btn" title="Undo (Ctrl+Z)" disabled>Undo</button>
-          <button id="report-redo" class="action-btn" title="Redo (Ctrl+Shift+Z)" disabled>Redo</button>
-          <button class="settings-close-btn action-btn suggested">Close</button>
-        </div>
       </div>
 
       <!-- ── Variables tab ────────────────────────────────────────────────── -->
@@ -378,12 +369,6 @@
           </div>
 
         </div>
-        <div class="tab-footer">
-          <span class="appearance-hint footer-hint">Changes are saved automatically</span>
-          <button id="structure-undo" class="action-btn" title="Undo (Ctrl+Z)" disabled>Undo</button>
-          <button id="structure-redo" class="action-btn" title="Redo (Ctrl+Shift+Z)" disabled>Redo</button>
-          <button class="settings-close-btn action-btn suggested">Close</button>
-        </div>
       </div>
 
       <!-- ── About tab ───────────────────────────────────────────────────── -->
@@ -398,9 +383,12 @@
             <p id="about-licence">GNU General Public Licence v3</p>
           </div>
         </div>
-        <div class="tab-footer">
-          <button class="settings-close-btn action-btn suggested">Close</button>
-        </div>
+      </div>
+
+      <!-- The only ways to close the settings. They act on every tab. -->
+      <div class="tab-footer">
+        <button id="settings-cancel" class="action-btn">Cancel</button>
+        <button id="settings-save"   class="action-btn suggested">Save</button>
       </div>
 
     </div><!-- /.settings-content -->
@@ -411,6 +399,7 @@
 <div id="comment-overlay" class="overlay hidden">
   <div class="modal comment-modal" role="dialog" aria-modal="true">
     <div class="modal-header">Job note</div>
+    <div class="modal-body">
     <div class="modal-section-label" style="margin-bottom:6px">Report note</div>
     <div class="comment-toolbar">
       <button class="comment-fmt-btn" data-cmd="bold"      title="Bold"><b>B</b></button>
@@ -424,6 +413,7 @@
     <div class="modal-section-label" style="margin-top:12px;margin-bottom:6px">MHL comment</div>
     <textarea id="mhl-comment-editor" class="modal-input mhl-comment-textarea"
               rows="3" placeholder="Short note for MHL file (plain text)…" spellcheck="false"></textarea>
+    </div>
     <div class="modal-btn-row">
       <button id="comment-cancel" class="action-btn">Cancel</button>
       <button id="comment-save"   class="action-btn suggested">Save</button>
@@ -473,6 +463,7 @@
 <div id="structure-overlay" class="overlay hidden">
   <div class="modal structure-modal" role="dialog" aria-modal="true">
     <div class="modal-header">Folder structure for this job</div>
+    <div class="modal-body">
     <div class="modal-section-label">Preset</div>
     <select id="structure-preset" class="modal-input"></select>
     <div class="modal-section-label" style="margin-top:6px">Template</div>
@@ -481,10 +472,11 @@
     <div class="struct-dropdowns" id="structure-var-dropdowns"></div>
     <div class="modal-section-label" style="margin-top:6px">Resolved path</div>
     <div class="struct-preview" id="structure-preview"></div>
+    </div>
     <div class="modal-btn-row">
       <button id="structure-clear"        class="action-btn">Clear</button>
       <button id="structure-popup-cancel" class="action-btn">Cancel</button>
-      <button id="structure-popup-ok"     class="action-btn suggested">OK</button>
+      <button id="structure-popup-ok"     class="action-btn suggested">Save</button>
     </div>
   </div>
 </div>
@@ -493,6 +485,7 @@
 <div id="report-settings-overlay" class="overlay hidden">
   <div class="modal structure-modal" role="dialog" aria-modal="true">
     <div class="modal-header">Report settings for this job</div>
+    <div class="modal-body">
     <div class="modal-section-label">Checksum file name</div>
     <input id="rset-checksum-name" class="modal-input" type="text"
            placeholder="Default: source or folder name" spellcheck="false" />
@@ -508,9 +501,10 @@
       <button type="button" class="flat-btn" id="rset-columns-reset" title="Use the columns of Settings → Report tweaks">Reset to defaults</button>
     </div>
     <div class="card modal-card col-groups" id="rset-columns"></div>
+    </div>
     <div class="modal-btn-row">
       <button id="rset-cancel" class="action-btn">Cancel</button>
-      <button id="rset-ok"     class="action-btn suggested">OK</button>
+      <button id="rset-ok"     class="action-btn suggested">Save</button>
     </div>
   </div>
 </div>
