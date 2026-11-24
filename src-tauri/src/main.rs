@@ -140,6 +140,7 @@ mod pdf_report;    // A4 landscape PDF report generation (thumbnails, table, hea
 mod pdf_fonts;     // PDF fonts: embedded Noto Sans + system fallbacks, per-character runs
 mod html_report;   // Self-contained HTML report generation (thumbnails, table, header)
 mod mhl_report;    // ASC MHL v2.0 hash-list generator (one file per destination)
+mod report_columns; // Columns of the CSV / PDF / HTML reports
 mod settings;      // User preferences: JSON persistence, defaults, typed fields
 mod sidecar;       // Resolves bundled sidecar binaries (mediainfo, ffmpeg) with PATH fallback
 mod verify_engine; // Checksum / MHL verification + post-verify MHL generation
@@ -684,6 +685,10 @@ struct StartCopyArgs {
     /// Empty string means reports land directly in the destination root.
     #[serde(default)]
     report_subfolder: String,
+    /// Report columns of this job (`col_*` → shown), instead of the defaults
+    /// of the settings. Absent: the defaults.
+    #[serde(default)]
+    report_columns: Option<std::collections::HashMap<String, bool>>,
 }
 
 /// Launches the file transfer pipeline in two background threads and returns immediately.
@@ -783,7 +788,10 @@ fn start_copy(
     //   b) The Mutex lock would be held for the entire duration — blocking UI changes.
     // A cheap clone avoids both issues: the engine gets its own copy, the Mutex is
     // unlocked immediately after `.clone()`.
-    let settings_snapshot = state.settings.lock().unwrap().clone();
+    let mut settings_snapshot = state.settings.lock().unwrap().clone();
+    if let Some(columns) = &args.report_columns {
+        settings_snapshot = settings_snapshot.with_columns(columns);
+    }
 
     // ── Create communication channels ─────────────────────────────────────────
     // Channel 1: copy engine → forwarding thread (unbounded, async).

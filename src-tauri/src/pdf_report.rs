@@ -123,6 +123,7 @@ use crate::metadata::FileMeta;
 // Fields: name, file_type, size_human, resolution, codec, duration, etc.
 // Defined in `metadata.rs` and `pub` there, so we can use it here.
 
+use crate::report_columns::{self, Column};
 use crate::settings::Settings;
 // `Settings` controls which columns are visible in the report and what text
 // appears in the header (project title, company, contact info).
@@ -150,6 +151,8 @@ const TH: f32 = 16.0;
 /// Total height of one data row = 20 mm.
 /// This accommodates the thumbnail (16 mm) + 2 mm padding top and bottom.
 const RH: f32 = 20.0;
+/// Width of the status (OK / ERR) column, when there is one.
+const STATUS_W: f32 = 10.0;
 
 // ── Font sizes (points) ───────────────────────────────────────────────────────
 //
@@ -512,7 +515,7 @@ pub fn write_pdf(
     // The closure destructures the 4-tuple: `(_, _, _, ok)` — the `_` discards fields
     // we don't need. `ok.is_some()` checks if verify_ok is Some(true) or Some(false).
     // The tuple is (FileMeta, hash, rel, ok) — 4 fields.
-    let has_status = entries.iter().any(|(_, _, _, ok)| ok.is_some());
+    let table = Table::new(entries, settings, hash_col);
 
     // ── Draw page 1 header ─────────────────────────────────────────────────────
     // A block scope `{ … }` creates a lexical scope for `layer`. This ensures `layer`
@@ -529,7 +532,7 @@ pub fn write_pdf(
         draw_location_line(&layer, &font_bold, &font_reg, location, &mut cursor);
         draw_rich_comment(&layer, &font_reg, &font_bold, &font_ital, &font_bold_it, comment, &mut cursor);
         cursor -= 2.0;
-        draw_col_headers(&layer, &font_bold, settings, &mut cursor, has_status, hash_col, accent1);
+        draw_col_headers(&layer, &font_bold, &table, &mut cursor, accent1);
     } // `layer` is dropped here, releasing the borrow on `doc`
 
     // ════════════════════════════════════════════════════════════════════════════
@@ -542,10 +545,6 @@ pub fn write_pdf(
     sorted_indices.sort_by(|&a, &b| {
         sort_key_for_rel(&entries[a].2).cmp(&sort_key_for_rel(&entries[b].2))
     });
-
-    // Hash column layout, the same for every row (see hash_layout).
-    let hash_w = col_widths(settings, hash_col).last().copied().unwrap_or(0.0) - 1.0;
-    let hash_style = hash_layout(entries.iter().map(|e| e.1.as_str()), hash_w, FS_CELL, 3.5);
 
     let mut current_dir: Option<String> = None; // tracks the last-drawn directory
     let mut file_row_i:  usize = 0;             // counts file rows for alternating bg
@@ -571,7 +570,7 @@ pub fn write_pdf(
                 pages.push((np, nl));
                 cursor = H - M;
                 let layer = doc.get_page(np).get_layer(nl);
-                draw_col_headers(&layer, &font_bold, settings, &mut cursor, has_status, hash_col, accent1);
+                draw_col_headers(&layer, &font_bold, &table, &mut cursor, accent1);
             }
             {
                 let (pi, li) = *pages.last().unwrap();
@@ -588,7 +587,7 @@ pub fn write_pdf(
             pages.push((np, nl));
             cursor = H - M;
             let layer = doc.get_page(np).get_layer(nl);
-            draw_col_headers(&layer, &font_bold, settings, &mut cursor, has_status, hash_col, accent1);
+            draw_col_headers(&layer, &font_bold, &table, &mut cursor, accent1);
         }
 
         // ── Get the layer for the current (last) page ──────────────────────────
@@ -616,63 +615,45 @@ pub fn write_pdf(
         // ── Vertical position for text in this row ─────────────────────────────
         set_color(&layer, TEXT_DARK);
         let ty     = cursor - RH / 2.0 - 1.5;
-        let mut tx = M + TW + 2.0;
 
         // ── Status column (OK / ERR) ───────────────────────────────────────────
-        let has_status = verify_ok.is_some();
-        if has_status {
-            let label = match verify_ok {
-                Some(true)  => "OK",
-                Some(false) => "ERR",
-                None        => "",
-            };
-            let (r, g, b) = match verify_ok {
-                Some(true)  => (0.15_f32, 0.55_f32, 0.20_f32),
-                Some(false) => (0.75_f32, 0.10_f32, 0.10_f32),
-                None        => (0.5_f32,  0.5_f32,  0.5_f32),
+        if let Some(ok) = verify_ok {
+            let (label, (r, g, b)) = if *ok {
+                ("OK", (0.15_f32, 0.55_f32, 0.20_f32))
+            } else {
+                ("ERR", (0.75_f32, 0.10_f32, 0.10_f32))
             };
             layer.set_fill_color(Color::Rgb(Rgb::new(r, g, b, None)));
-            crate::pdf_fonts::put_text(&layer, label, FS_CELL + 1.0, Mm(tx + 1.0), Mm(ty), &font_reg);
+            crate::pdf_fonts::put_text(&layer, label, FS_CELL + 1.0, Mm(M + TW + 3.0), Mm(ty), &font_reg);
             set_color(&layer, TEXT_DARK);
-            tx += 10.0;
         }
 
         // ── Data columns ───────────────────────────────────────────────────────
-        let cols   = active_cols(meta, hash, settings, hash_col);
-        let widths = col_widths(settings, hash_col);
-
-        for (idx, (val, w)) in cols.iter().zip(widths.iter()).enumerate() {
-            if idx == 0 && settings.col_name {
-                let (line1, line2) = wrap_text(val, *w - 1.0, FS_CELL);
-                if line2.is_some() {
-                    crate::pdf_fonts::put_text(&layer, &line1, FS_CELL, Mm(tx), Mm(ty + 2.2), &font_reg);
-                    crate::pdf_fonts::put_text(&layer, 
-                        line2.as_deref().unwrap_or(""),
-                        FS_CELL, Mm(tx), Mm(ty - 1.5), &font_reg,
-                    );
-                } else {
-                    crate::pdf_fonts::put_text(&layer, &line1, FS_CELL, Mm(tx), Mm(ty), &font_reg);
+        let mut tx = table.data_x();
+        for (c, w) in table.columns.iter().zip(table.widths.iter()) {
+            let (line1, line2) = wrap_text((c.value)(meta), *w - COL_GAP + 0.3, table.fs_cell);
+            match line2 {
+                Some(line2) => {
+                    crate::pdf_fonts::put_text(&layer, &line1, table.fs_cell, Mm(tx), Mm(ty + 2.2), &font_reg);
+                    crate::pdf_fonts::put_text(&layer, &line2, table.fs_cell, Mm(tx), Mm(ty - 1.5), &font_reg);
                 }
-            } else if !hash_col.is_empty() && idx + 1 == cols.len() && !val.is_empty() {
-                // Hash column: full digest, same layout on every row.
-                let (fs, split) = hash_style;
-                if split {
-                    let (l1, l2) = split_hash(val);
-                    crate::pdf_fonts::put_text(&layer, &l1, fs, Mm(tx), Mm(ty + 2.2), &font_reg);
-                    crate::pdf_fonts::put_text(&layer, &l2, fs, Mm(tx), Mm(ty - 1.5), &font_reg);
-                } else {
-                    crate::pdf_fonts::put_text(&layer, val, fs, Mm(tx), Mm(ty), &font_reg);
+                None => {
+                    crate::pdf_fonts::put_text(&layer, &line1, table.fs_cell, Mm(tx), Mm(ty), &font_reg);
                 }
-            } else if val.contains('\n') {
-                let mut parts = val.splitn(2, '\n');
-                let line1 = parts.next().unwrap_or("");
-                let line2 = parts.next().unwrap_or("");
-                crate::pdf_fonts::put_text(&layer, clip(line1, *w, FS_CELL - 0.5), FS_CELL - 0.5, Mm(tx), Mm(ty + 2.2), &font_reg);
-                crate::pdf_fonts::put_text(&layer, clip(line2, *w, FS_CELL - 0.5), FS_CELL - 0.5, Mm(tx), Mm(ty - 1.5), &font_reg);
-            } else {
-                crate::pdf_fonts::put_text(&layer, clip(val, *w - 1.0, FS_CELL), FS_CELL, Mm(tx), Mm(ty), &font_reg);
             }
             tx += w;
+        }
+
+        // ── Hash column: full digest, same layout on every row ─────────────────
+        if !table.hash_col.is_empty() && !hash.is_empty() {
+            let (fs, split) = table.hash_style;
+            if split {
+                let (l1, l2) = split_hash(hash);
+                crate::pdf_fonts::put_text(&layer, &l1, fs, Mm(tx), Mm(ty + 2.2), &font_reg);
+                crate::pdf_fonts::put_text(&layer, &l2, fs, Mm(tx), Mm(ty - 1.5), &font_reg);
+            } else {
+                crate::pdf_fonts::put_text(&layer, hash, fs, Mm(tx), Mm(ty), &font_reg);
+            }
         }
 
         cursor -= RH;
@@ -928,33 +909,61 @@ fn truncate_path_tail(path: &str, max_chars: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::truncate_path_tail;
+    use super::*;
+
+    fn entry(meta: FileMeta, hash: &str) -> (FileMeta, String, String, Option<bool>) {
+        (meta, hash.to_string(), "a".into(), Some(true))
+    }
+    /// A clip with every column filled.
+    fn full_meta() -> FileMeta {
+        FileMeta {
+            name: "A001C003_240101_R1AB.MXF".into(), file_type: "MXF".into(), size_human: "396.2 MB".into(),
+            resolution: "8192x4320".into(), codec: "ProRes 4444 XQ".into(), duration: "01:02:03".into(),
+            bit_depth: "12 bit".into(), chroma: "RAW".into(), color_space: "S-Gamut3.Cine".into(),
+            transfer: "Canon Log 2".into(), camera: "Sony (Atomos Shogun7)".into(), iso: "12800".into(),
+            white_balance: "5600K".into(), audio_codec: "PCM float".into(), audio_bit_depth: "32 bit".into(),
+            sample_rate: "44.1 kHz".into(), audio_channels: "4 ch (4 × mono)".into(),
+        }
+    }
+    fn table(entries: &[(FileMeta, String, String, Option<bool>)]) -> Table<'static> {
+        Table::new(entries, &Settings::default(), "MD5")
+    }
 
     #[test]
-    fn hashes_are_never_cut_and_fit_their_column() {
-        use super::{hash_layout, split_hash, text_width_mm};
-        let c4 = format!("c4{}", "5".repeat(88));
-        let (fs, split) = hash_layout([c4.as_str()].into_iter(), 40.0, 6.5, 3.5);
-        assert!(split);
-        let (l1, l2) = split_hash(&c4);
-        assert_eq!(format!("{l1}{l2}"), c4);
-        assert!([l1, l2].iter().all(|l| text_width_mm(l, fs, false) <= 40.0 + 1e-3));
-        let md5 = "d41d8cd98f00b204e9800998ecf8427e";
-        assert_eq!(hash_layout([md5].into_iter(), 45.0, 6.5, 3.5), (6.5, false));
+    fn tables_fit_the_page_without_cutting_words() {
+        let name_only = FileMeta { name: "a.txt".into(), ..Default::default() };
+        for (meta, hash) in [
+            (full_meta(), "b".repeat(32)), (full_meta(), format!("c4{}", "M".repeat(88))),
+            (full_meta(), String::new()), (name_only, "d".repeat(40)),
+        ] {
+            let e = [entry(meta, &hash)];
+            let t = table(&e);
+            let right = t.data_x() + t.widths.iter().sum::<f32>() + t.hash_w;
+            assert!(right <= W - M + 0.1, "{right}");
+            for (c, w) in t.columns.iter().zip(&t.widths) {
+                let v = (c.value)(&e[0].0);
+                let (l1, l2) = wrap_text(v, *w - COL_GAP + 0.3, t.fs_cell);
+                let shown = format!("{l1}{}", l2.unwrap_or_default());
+                assert_eq!(shown.replace(' ', ""), v.replace(' ', ""), "column {}: {w} mm", c.csv_label);
+            }
+            let (fs, split) = t.hash_style;
+            let (l1, l2) = split_hash(&hash);
+            assert_eq!(format!("{l1}{l2}"), hash);
+            let line = if split { text_width_mm(&l1, fs, false) } else { text_width_mm(&hash, fs, false) };
+            assert!(line <= t.hash_w, "{line} > {}", t.hash_w);
+        }
     }
 
     #[test]
     fn all_hashes_of_a_report_share_one_layout() {
-        use super::{hash_layout, text_width_mm};
-        // A narrow and a wide MD5: the wide one alone decides, for both.
-        let (narrow, wide) = ("f".repeat(32), "b".repeat(32));
-        let w = text_width_mm(&wide, 6.5, false);
-        let (fs, split) = hash_layout([narrow.as_str(), wide.as_str()].into_iter(), w * 0.95, 6.5, 3.5);
-        assert!(!split && fs < 6.5 && fs >= 5.0, "{fs}");
-        let (_, split) = hash_layout([narrow.as_str(), wide.as_str()].into_iter(), w * 0.6, 6.5, 3.5);
-        assert!(split);
-        // No hash at all (every file failed).
-        assert_eq!(hash_layout(["", ""].into_iter(), 40.0, 6.5, 3.5), (6.5, false));
+        // A narrow and a wide MD5: the widest decides, for both. With few
+        // columns there is room for one line at full size.
+        let clip = FileMeta { name: "a.mov".into(), ..Default::default() };
+        let t = table(&[entry(clip.clone(), &"f".repeat(32)), entry(clip.clone(), &"b".repeat(32))]);
+        assert_eq!(t.hash_style, (FS_CELL, false));
+        // SHA-1 and C4 always take two lines; no hash at all is fine too.
+        assert!(table(&[entry(clip.clone(), &format!("c4{}", "5".repeat(88)))]).hash_style.1);
+        assert_eq!(table(&[entry(clip, "")]).hash_style, (FS_CELL, false));
     }
 
     #[test]
@@ -989,61 +998,69 @@ mod tests {
 /// Calling `*cursor -= hh + 1.0` modifies the caller's variable in place.
 /// This is the Rust equivalent of passing a pointer to a float in C.
 fn draw_col_headers(
-    layer:      &PdfLayerReference,
-    bold:       &IndirectFontRef,
-    settings:   &Settings,
-    cursor:     &mut f32,
-    has_status: bool,
-    hash_col:   &str,
-    accent1:    (f32, f32, f32),
+    layer:   &PdfLayerReference,
+    bold:    &IndirectFontRef,
+    table:   &Table,
+    cursor:  &mut f32,
+    accent1: (f32, f32, f32),
 ) {
+    // Group titles row (Picture / Sound), only when there is such a group.
+    let spans = report_columns::group_spans(&table.columns);
+    let has_groups = spans.iter().any(|(g, _)| !g.title().is_empty());
+    let gh: f32 = if has_groups { 4.5 } else { 0.0 };
     // Header band height: 8 mm fits FS_HEAD (7 pt ≈ 2.5 mm) with ~2.7 mm top/bottom padding.
-    let hh: f32 = 8.0;
+    let hh: f32 = 8.0 + gh;
 
-    // Fill the full-width dark blue rectangle spanning the header band.
-    // Top = *cursor, bottom = *cursor - hh.
     fill_rect(layer, M, *cursor - hh, W - M, *cursor,
               accent1.0, accent1.1, accent1.2);
 
-    // Switch to white for text on the dark background.
-    set_color(layer, TEXT_WHITE);
-
-    // Vertical text baseline: 5.5 mm from the top of the band.
-    // (8 mm band - 2.5 mm font height - 0 mm top gap ≈ 5.5 mm from top edge)
-    let hy = *cursor - 5.5;
-
-    // "Preview" label for the thumbnail column — always present.
-    crate::pdf_fonts::put_text(&layer, "Preview", FS_HEAD, Mm(M + 1.5), Mm(hy), bold);
-
-    // Data column labels: retrieved from `active_col_names` in the same order
-    // as the column widths from `col_widths`. Both functions check the same
-    // `settings.col_*` flags in the same sequence, ensuring they stay in sync.
-    let names  = active_col_names(settings, hash_col);
-    let widths = col_widths(settings, hash_col);
-
-    // `tx` advances left-to-right across the page as labels are drawn.
-    // Start after the thumbnail column (M + TW) plus 2 mm gap.
-    let mut tx = M + TW + 2.0;
-
-    if has_status {
-        // "St." is the abbreviated header for the "Status" column.
-        // The full word "Status" would not fit in the 10 mm column at 7 pt.
-        crate::pdf_fonts::put_text(&layer, "St.", FS_HEAD, Mm(tx + 2.0), Mm(hy), bold);
-        tx += 10.0; // advance past the 10 mm status column
+    // Thin white lines between the groups.
+    for x in table.group_starts() {
+        let x = x - COL_GAP / 2.0;
+        fill_rect(layer, x - 0.1, *cursor - hh, x + 0.1, *cursor, 1.0, 1.0, 1.0);
     }
 
-    // `names.iter().zip(widths.iter())` : pair each label with its column width.
-    // `.zip()` stops at the shorter iterator — both have the same length since they
-    // are both derived from the same `settings.col_*` flags.
-    for (name, w) in names.iter().zip(widths.iter()) {
+    // White text on the accent band.
+    set_color(layer, TEXT_WHITE);
+
+    if has_groups {
+        let gy = *cursor - 3.8;
+        let mut x = table.data_x();
+        let mut i = 0;
+        for (group, n) in spans {
+            let w: f32 = table.widths[i..i + n].iter().sum();
+            let title = group.title().to_uppercase();
+            let fs = FS_HEAD - 0.5;
+            let tw = text_width_mm(&title, fs, true);
+            let gx = (x + (w - COL_GAP - tw) / 2.0).max(x);
+            if !title.is_empty() {
+                crate::pdf_fonts::put_text(layer, &title, fs, Mm(gx), Mm(gy), bold);
+            }
+            x += w;
+            i += n;
+        }
+    }
+
+    // Vertical text baseline: 5.5 mm from the top of the labels row.
+    let hy = *cursor - gh - 5.5;
+
+    // "Preview" label for the thumbnail column — always present.
+    crate::pdf_fonts::put_text(layer, "Preview", FS_HEAD, Mm(M + 1.5), Mm(hy), bold);
+    if table.has_status {
+        // The full word "Status" would not fit in the column at 7 pt.
+        crate::pdf_fonts::put_text(layer, "St.", FS_HEAD, Mm(M + TW + 4.0), Mm(hy), bold);
+    }
+
+    let mut tx = table.data_x();
+    let labels = table.columns.iter().map(|c| c.label).zip(table.widths.iter().copied())
+        .chain((!table.hash_col.is_empty()).then_some((table.hash_col, table.hash_w)));
+    for (name, w) in labels {
         // Shrink a label that is wider than its column (they overlapped the
         // next label: "Gamma/Log" over "Camera", "Sample Rate" over the hash).
         let lw = text_width_mm(name, 1.0, true);
-        let fs = if lw > 0.0 { (FS_HEAD).min((w - 1.5) / lw).max(4.5) } else { FS_HEAD };
-        crate::pdf_fonts::put_text(&layer, *name, fs, Mm(tx), Mm(hy), bold);
-        // `*name` dereferences `&&str` (reference to a `&'static str`) to `&str`.
-        // Rust iterators yield references; `names.iter()` gives `&&str` here.
-        tx += w; // `w` is `&f32` from `widths.iter()`; `tx += w` works via Deref
+        let fs = if lw > 0.0 { FS_HEAD.min((w - COL_GAP) / lw).max(4.0) } else { FS_HEAD };
+        crate::pdf_fonts::put_text(layer, name, fs, Mm(tx), Mm(hy), bold);
+        tx += w;
     }
 
     // Advance cursor past the band + 1 mm gap before the first data row.
@@ -1095,118 +1112,126 @@ fn draw_footer(
     }
 }
 
-// ── Column helpers ────────────────────────────────────────────────────────────
+// ── Table layout ──────────────────────────────────────────────────────────────
 
-/// Returns the column header label strings for all enabled columns, in order.
-///
-/// ### `&'static str` return type
-/// String literals like `"Name"`, `"Type"` have type `&'static str`.
-/// The lifetime `'static` means they live for the entire program duration (they are
-/// embedded in the binary). Returning `Vec<&'static str>` is zero-copy — no heap
-/// allocation for the strings themselves, only for the Vec's backing array.
-///
-/// ### Column order
-/// The order here must exactly match the order in `active_cols()` and `col_widths()`.
-/// All three functions iterate the same `settings.col_*` flags in the same sequence.
-/// If you add a column, add it in all three functions at the same position.
-fn active_col_names<'a>(s: &Settings, hash_col: &'a str) -> Vec<&'a str> {
-    let mut v: Vec<&'a str> = Vec::new();
-    if s.col_name        { v.push("Name"); }
-    if s.col_type        { v.push("Type"); }
-    if s.col_size        { v.push("Size"); }
-    if s.col_resolution  { v.push("Resolution"); }
-    if s.col_codec       { v.push("Codec"); }
-    if s.col_duration    { v.push("Duration"); }
-    if s.col_bit_depth   { v.push("Bit Depth"); }
-    if s.col_chroma      { v.push("Chroma"); }
-    if s.col_color_space { v.push("Gamut"); }
-    if s.col_transfer    { v.push("Gamma/Log"); }
-    if s.col_camera      { v.push("Camera"); }
-    if s.col_iso         { v.push("ISO"); }
-    if s.col_white_balance { v.push("WB"); }
-    if s.col_sample_rate { v.push("Sample Rate"); }
-    if !hash_col.is_empty() { v.push(hash_col); }
-    v
+/// Space left between two columns (mm).
+const COL_GAP: f32 = 1.5;
+/// Widest a hash kept on one line can be (mm). Longer digests go to two lines.
+const HASH_W: f32 = 45.0;
+/// Smallest font at which a hash is still kept on one line; below it, the
+/// whole column goes to two lines.
+const FS_HASH_ONE_LINE_MIN: f32 = 5.0;
+/// Smallest hash font on two lines (C4).
+const FS_HASH_MIN: f32 = 3.5;
+/// Smallest fonts of the values and of the column labels.
+const FS_CELL_MIN:  f32 = 4.5;
+const FS_LABEL_MIN: f32 = 5.0;
+
+/// The table of one report: which columns, how wide, and how hashes are laid
+/// out. Computed once from all the entries, so that every row agrees.
+struct Table<'a> {
+    columns:    Vec<&'static Column>,
+    /// Width (mm) of each of `columns`.
+    widths:     Vec<f32>,
+    /// Font size of the values.
+    fs_cell:    f32,
+    /// Empty: no hash column.
+    hash_col:   &'a str,
+    hash_w:     f32,
+    /// Font size, and whether hashes are split on two lines — the same for every
+    /// row: the glyphs are not monospaced ("f" is half as wide as "b"), so
+    /// deciding per row made some hashes wrap and others not. A hash is never
+    /// shortened: a cut digest cannot be checked by hand.
+    hash_style: (f32, bool),
+    has_status: bool,
 }
 
-/// Returns the cell values for one file row, for all enabled columns.
-///
-/// The returned Vec<String> is parallel to `active_col_names()` and `col_widths()`:
-/// index 0 of this Vec corresponds to index 0 of the names and widths Vecs.
-///
-/// ### `md5: &str` parameter
-/// The MD5 hash is passed separately from `meta` because `FileMeta` does not store
-/// the hash (hashing is not a metadata concern — it is a copy-engine concern).
-fn active_cols(
-    meta:     &FileMeta,
-    hash:     &str,
-    s:        &Settings,
-    hash_col: &str,
-) -> Vec<String> {
-    let mut v = Vec::new();
-    if s.col_name        { v.push(meta.name.clone()); }
-    if s.col_type        { v.push(meta.file_type.clone()); }
-    if s.col_size        { v.push(meta.size_human.clone()); }
-    if s.col_resolution  { v.push(meta.resolution.clone()); }
-    if s.col_codec       { v.push(meta.codec.clone()); }
-    if s.col_duration    { v.push(meta.duration.clone()); }
-    if s.col_bit_depth   { v.push(meta.bit_depth.clone()); }
-    if s.col_chroma      { v.push(meta.chroma.clone()); }
-    if s.col_color_space { v.push(meta.color_space.clone()); }
-    if s.col_transfer    { v.push(meta.transfer.clone()); }
-    if s.col_camera      { v.push(meta.camera.clone()); }
-    if s.col_iso         { v.push(meta.iso.clone()); }
-    if s.col_white_balance { v.push(meta.white_balance.clone()); }
-    if s.col_sample_rate { v.push(meta.sample_rate.clone()); }
-    if !hash_col.is_empty() { v.push(hash.to_string()); }
-    v
-}
+impl<'a> Table<'a> {
+    fn new(
+        entries:  &[(FileMeta, String, String, Option<bool>)],
+        settings: &Settings,
+        hash_col: &'a str,
+    ) -> Self {
+        let hash_col   = report_columns::hash_label(settings, hash_col);
+        let columns    = report_columns::used(settings, entries.iter().map(|e| &e.0));
+        let has_status = entries.iter().any(|(_, _, _, ok)| ok.is_some());
 
-/// Returns the width (mm) of each enabled column, in the same order as the other two helpers.
-///
-/// ### Width budget
-/// Total usable width = W - 2×M = 273 mm.
-/// Thumbnail column = TW = 22 mm.
-/// Remaining for data columns = 251 mm.
-///
-/// Sum of all column widths when all enabled:
-/// 40 + 13 + 18 + 20 + 16 + 15 + 14 + 15 + 18 + 17 + 68 = 254 mm.
-/// The 3 mm excess is acceptable — with Status column hidden, text rarely reaches
-/// the right edge, and `clip()` prevents actual overflow.
-///
-/// The MD5 column is 68 mm because a 32-character hash at 6.5 pt Helvetica requires
-/// approximately 32 × 6.5 pt × 0.3528 mm/pt × 0.50 char_ratio ≈ 36.7 mm minimum.
-/// We use 68 mm to display without truncation and give visual breathing room.
-fn col_widths(s: &Settings, hash_col: &str) -> Vec<f32> {
-    let mut v = Vec::new();
-    if s.col_name        { v.push(40.0_f32); }
-    if s.col_type        { v.push(13.0_f32); }
-    if s.col_size        { v.push(18.0_f32); }
-    if s.col_resolution  { v.push(20.0_f32); }
-    if s.col_codec       { v.push(16.0_f32); }
-    if s.col_duration    { v.push(15.0_f32); }
-    if s.col_bit_depth   { v.push(14.0_f32); }
-    if s.col_chroma      { v.push(15.0_f32); }
-    if s.col_color_space { v.push(19.0_f32); }
-    if s.col_transfer    { v.push(16.0_f32); }
-    if s.col_camera      { v.push(26.0_f32); }
-    if s.col_iso         { v.push(10.0_f32); }
-    if s.col_white_balance { v.push(11.0_f32); }
-    if s.col_sample_rate { v.push(17.0_f32); }
-    // Hash column: 52 mm fits a 32-char MD5/XXH128 hash; C4 (90 chars) is clipped.
-    if !hash_col.is_empty() { v.push(52.0_f32); }
+        // Each column has a natural width (longest value or label, up to its own
+        // maximum) and a minimum one, where every value still fits on two
+        // lines broken at a space or underscore: "MXF" or "5600K" is not cut.
+        let sizes: Vec<(f32, f32)> = columns.iter().map(|c| {
+            let mut natural = text_width_mm(c.label, FS_HEAD, true);
+            let mut min     = text_width_mm(c.label, FS_LABEL_MIN, true);
+            for e in entries {
+                let v = (c.value)(&e.0);
+                natural = natural.max(text_width_mm(v, FS_CELL, false));
+                min = min.max(two_line_width(v, FS_CELL));
+            }
+            let natural = (natural + COL_GAP).min(c.width);
+            (natural, (min + COL_GAP).min(natural))
+        }).collect();
 
-    // Scale every column down proportionally when the enabled set is wider
-    // than the page. Available width = page minus margins, thumbnail column,
-    // the 2 mm gap after it and the 10 mm status column (reserved even when
-    // unused so that headers and rows always agree).
-    let avail = (W - M) - (M + TW + 2.0) - 10.0;
-    let total: f32 = v.iter().sum();
-    if total > avail {
-        let k = avail / total;
-        for w in v.iter_mut() { *w *= k; }
+        // Hash column: on one line, or on two when the others need the room.
+        let widest = |f: &dyn Fn(&str) -> f32| entries.iter().map(|e| f(&e.1)).fold(0.0_f32, f32::max);
+        let one_line = widest(&|h| text_width_mm(h, 1.0, false));
+        let half     = widest(&|h| {
+            let (l1, l2) = split_hash(h);
+            text_width_mm(&l1, 1.0, false).max(text_width_mm(&l2, 1.0, false))
+        });
+        let hash_label = text_width_mm(hash_col, FS_HEAD, true);
+        let hash_size = |at_1pt: f32, fs_min: f32| if hash_col.is_empty() { (0.0, 0.0) } else {
+            ((at_1pt * FS_CELL).max(hash_label) + COL_GAP, (at_1pt * fs_min).max(hash_label) + COL_GAP)
+        };
+
+        // Room left by the margins, the thumbnail and status columns. `t` is how
+        // far each column can go from its minimum (0) to its natural width (1).
+        let avail = (W - M) - (M + TW + 2.0) - if has_status { STATUS_W } else { 0.0 };
+        let fill = |hash: (f32, f32)| {
+            let natural = sizes.iter().map(|s| s.0).sum::<f32>() + hash.0;
+            let min     = sizes.iter().map(|s| s.1).sum::<f32>() + hash.1;
+            if natural <= avail { 1.0 } else { (avail - min) / (natural - min).max(0.01) }
+        };
+        let mut hash = hash_size(one_line, FS_HASH_ONE_LINE_MIN);
+        let mut split = hash.1 > HASH_W; // SHA-1, C4
+        if split || fill(hash) < 0.0 {
+            split = true;
+            hash  = hash_size(half, FS_HASH_MIN);
+        }
+        let t = fill(hash);
+        // Even the minimum widths do not fit: smaller text. Few columns: spread
+        // them a little.
+        let natural_total = sizes.iter().map(|s| s.0).sum::<f32>() + hash.0;
+        let min_total     = sizes.iter().map(|s| s.1).sum::<f32>() + hash.1;
+        let k = if t < 0.0 { avail / min_total }
+                else if natural_total > 0.0 { (avail / natural_total).clamp(1.0, 1.3) }
+                else { 1.0 };
+        let width = |(natural, min): (f32, f32)| (min + t.max(0.0) * (natural - min)) * k;
+        let widths: Vec<f32> = sizes.iter().map(|s| width(*s)).collect();
+        let hash_w  = width(hash);
+        let fs_cell = (FS_CELL * k).clamp(FS_CELL_MIN, FS_CELL);
+
+        let at_1pt = if split { half } else { one_line };
+        let hash_fs = if at_1pt > 0.0 { ((hash_w - COL_GAP) / at_1pt).min(FS_CELL) } else { FS_CELL };
+        let hash_style = (hash_fs, split);
+        Table { columns, widths, fs_cell, hash_col, hash_w, hash_style, has_status }
     }
-    v
+
+    /// X position of the first data column (after the thumbnail and status).
+    fn data_x(&self) -> f32 {
+        M + TW + 2.0 + if self.has_status { STATUS_W } else { 0.0 }
+    }
+
+    /// X positions where a new group of columns starts (Picture, Sound, hash).
+    fn group_starts(&self) -> Vec<f32> {
+        let mut xs = Vec::new();
+        let mut x = self.data_x();
+        for (i, w) in self.widths.iter().enumerate() {
+            if i > 0 && self.columns[i].group != self.columns[i - 1].group { xs.push(x); }
+            x += w;
+        }
+        if !self.hash_col.is_empty() && !self.columns.is_empty() { xs.push(x); }
+        xs
+    }
 }
 
 /// Returns a `(directory, filename)` sort key for a relative path, lower-cased.
@@ -1922,36 +1947,26 @@ fn fit_prefix_len(text: &str, col_w: f32, fs: f32) -> usize {
     n
 }
 
-/// Smallest font at which a hash is still kept on one line; below it, the
-/// whole column goes to two lines.
-const FS_HASH_ONE_LINE_MIN: f32 = 5.0;
-
-/// Layout of the hash column, shared by every row of the report: the font size
-/// and whether hashes are split into two halves. The glyphs are not
-/// monospaced ("f" is half as wide as "b"), so deciding per row made some
-/// hashes wrap and others not in the same column. A hash is never shortened:
-/// a cut digest cannot be checked by hand.
-fn hash_layout<'a>(
-    hashes: impl Iterator<Item = &'a str>, col_w: f32, fs: f32, fs_min: f32,
-) -> (f32, bool) {
-    let (mut whole, mut half) = (0.0_f32, 0.0_f32); // widest, in mm at 1 pt
-    for h in hashes {
-        whole = whole.max(text_width_mm(h, 1.0, false));
-        let (l1, l2) = split_hash(h);
-        half = half.max(text_width_mm(&l1, 1.0, false)).max(text_width_mm(&l2, 1.0, false));
-    }
-    if whole <= 0.0 { return (fs, false); }
-    if col_w / whole >= FS_HASH_ONE_LINE_MIN.min(fs) {
-        return ((col_w / whole).min(fs), false);
-    }
-    ((col_w / half).min(fs).max(fs_min), true)
-}
-
 /// The two halves of a hash shown on two lines.
 fn split_hash(hash: &str) -> (String, String) {
     let chars: Vec<char> = hash.chars().collect();
     let mid = (chars.len() + 1) / 2;
     (chars[..mid].iter().collect(), chars[mid..].iter().collect())
+}
+
+/// Narrowest column (mm) where `wrap_text` shows all of `text` on two lines,
+/// broken at a space or underscore. A text without any needs its full width.
+fn two_line_width(text: &str, fs: f32) -> f32 {
+    let mut best = text_width_mm(text, fs, false);
+    for (i, _) in text.match_indices([' ', '_']) {
+        // Same break as wrap_text: after an underscore, around a space.
+        let cut = if text[i..].starts_with('_') { i + 1 } else { i };
+        if cut == 0 { continue; }
+        let l1 = text_width_mm(text[..cut].trim_end(),  fs, false);
+        let l2 = text_width_mm(text[cut..].trim_start(), fs, false);
+        best = best.min(l1.max(l2));
+    }
+    best
 }
 
 /// Splits `text` into at most 2 lines for the Name column, returning `(line1, Option<line2>)`.
@@ -1984,7 +1999,9 @@ fn wrap_text(text: &str, col_w: f32, fs: f32) -> (String, Option<String>) {
     // the last space or underscore inside that span.
     let n = fit_prefix_len(text, col_w, fs).max(1);
     let boundary = text.char_indices().nth(n).map(|(i, _)| i).unwrap_or(text.len());
-    let split = text[..boundary].rfind([' ', '_'])
+    // A space right after the last character that fits is a break too.
+    let search_end = boundary + usize::from(text[boundary..].starts_with(' '));
+    let split = text[..search_end].rfind([' ', '_'])
         .map(|i| if text[i..].starts_with('_') { i + 1 } else { i })
         .filter(|&i| i > 0)
         .unwrap_or(boundary);

@@ -253,7 +253,14 @@ pub fn write_html(
     let a1 = format!("rgb({},{},{})", r1, g1, b1);
 
     let has_verify = entries.iter().any(|(_, _, _, ok)| ok.is_some());
+    let hash_col   = crate::report_columns::hash_label(settings, hash_col);
     let has_hash   = !hash_col.is_empty();
+    let columns    = crate::report_columns::used(settings, entries.iter().map(|e| &e.0));
+    let spans      = crate::report_columns::group_spans(&columns);
+    // First column of each group: gets a separating line.
+    let starts: Vec<bool> = columns.iter().enumerate()
+        .map(|(i, c)| i > 0 && columns[i - 1].group != c.group).collect();
+    let gs = |i: usize| if starts[i] { " class=\"gs\"" } else { "" };
 
     // ── Inline CSS ────────────────────────────────────────────────────────────
     let css = format!(r#"
@@ -273,6 +280,7 @@ body{{font-family:Arial,Helvetica,sans-serif;font-size:10px;color:#222;backgroun
 .rule{{height:2px;background:{a1};margin:0}}
 table{{width:100%;border-collapse:collapse;margin-top:0}}
 th{{background:{a1};color:#fff;padding:4px 5px;text-align:left;font-size:9px;font-weight:bold;white-space:nowrap}}
+tr.groups th{{font-size:8px;letter-spacing:.06em;text-transform:uppercase;text-align:center;padding:3px 5px 1px}}
 td{{padding:3px 5px;vertical-align:middle;border-bottom:1px solid #e0e0e0;font-size:9px}}
 tr.row-even td{{background:#f4f4f6}}
 tr.row-odd  td{{background:#ffffff}}
@@ -283,6 +291,7 @@ td.thumb img{{max-width:76px;max-height:48px;object-fit:contain;display:block;ma
 td.thumb .fallback{{width:60px;height:38px;border-radius:3px;margin:auto}}
 td.status{{width:24px;text-align:center;font-size:11px}}
 td.hash{{font-family:monospace;font-size:7.5px;word-break:break-all;max-width:140px}}
+th.gs{{border-left:1px solid rgba(255,255,255,.6)}} td.gs{{border-left:1px solid #d0d4da}}
 td.status.ok{{color:#2a8a3e}} td.status.fail{{color:#cc2200}}
 #footer{{margin-top:6px;padding:4px 16px;border-top:2px solid {a1};font-size:8px;color:#888;display:flex;justify-content:space-between}}
 @media print{{
@@ -366,35 +375,28 @@ td.status.ok{{color:#2a8a3e}} td.status.fail{{color:#cc2200}}
     }
 
     // ── Table ─────────────────────────────────────────────────────────────────
-    write!(out, "<table>\n<thead><tr>\n")?;
-    write!(out, "<th>Preview</th>\n")?;
+    write!(out, "<table>\n<thead>\n")?;
+    // Group row — only when there is more than the file columns.
+    if spans.iter().any(|(g, _)| !g.title().is_empty()) {
+        let lead = 1 + usize::from(has_verify);
+        write!(out, "<tr class=\"groups\"><th colspan=\"{}\"></th>", lead)?;
+        for (i, (group, n)) in spans.iter().enumerate() {
+            write!(out, "<th{} colspan=\"{}\">{}</th>",
+                if i > 0 { " class=\"gs\"" } else { "" }, n, group.title())?;
+        }
+        if has_hash { write!(out, "<th class=\"gs\"></th>")?; }
+        write!(out, "</tr>\n")?;
+    }
+    write!(out, "<tr>\n<th>Preview</th>\n")?;
     if has_verify { write!(out, "<th>✓</th>\n")?; }
-    if settings.col_name        { write!(out, "<th>Name</th>\n")?; }
-    if settings.col_type        { write!(out, "<th>Type</th>\n")?; }
-    if settings.col_size        { write!(out, "<th>Size</th>\n")?; }
-    if settings.col_resolution  { write!(out, "<th>Resolution</th>\n")?; }
-    if settings.col_codec       { write!(out, "<th>Codec</th>\n")?; }
-    if settings.col_duration    { write!(out, "<th>Duration</th>\n")?; }
-    if settings.col_bit_depth   { write!(out, "<th>Bit Depth</th>\n")?; }
-    if settings.col_chroma      { write!(out, "<th>Chroma</th>\n")?; }
-    if settings.col_color_space { write!(out, "<th>Gamut</th>\n")?; }
-    if settings.col_transfer    { write!(out, "<th>Gamma / Log</th>\n")?; }
-    if settings.col_camera      { write!(out, "<th>Camera</th>\n")?; }
-    if settings.col_iso         { write!(out, "<th>ISO</th>\n")?; }
-    if settings.col_white_balance { write!(out, "<th>WB</th>\n")?; }
-    if settings.col_sample_rate { write!(out, "<th>Sample Rate</th>\n")?; }
-    if has_hash                 { write!(out, "<th>{}</th>\n", hash_col)?; }
+    for (i, c) in columns.iter().enumerate() {
+        write!(out, "<th{}>{}</th>\n", gs(i), c.label)?;
+    }
+    if has_hash { write!(out, "<th class=\"gs\">{}</th>\n", hash_col)?; }
     write!(out, "</tr></thead>\n<tbody>\n")?;
 
-    // Count columns after the thumbnail (used for directory row colspan).
-    let col_count: usize = [
-        has_verify, settings.col_name, settings.col_type, settings.col_size,
-        settings.col_resolution, settings.col_codec, settings.col_duration,
-        settings.col_bit_depth, settings.col_chroma, settings.col_color_space,
-        settings.col_transfer, settings.col_camera, settings.col_iso,
-        settings.col_white_balance,
-        settings.col_sample_rate, has_hash,
-    ].iter().filter(|&&b| b).count().max(1);
+    // Columns after the thumbnail (used for directory row colspan).
+    let col_count = (columns.len() + usize::from(has_verify) + usize::from(has_hash)).max(1);
 
     // Folder SVG — same path as the app's ico-folder symbol.
     let folder_svg = format!(
@@ -459,23 +461,11 @@ td.status.ok{{color:#2a8a3e}} td.status.fail{{color:#cc2200}}
             }
         }
 
-        if settings.col_name        { write!(out, "<td>{}</td>\n", he(&meta.name))?; }
-        if settings.col_type        { write!(out, "<td>{}</td>\n", he(&meta.file_type))?; }
-        if settings.col_size        { write!(out, "<td>{}</td>\n", he(&meta.size_human))?; }
-        if settings.col_resolution  { write!(out, "<td>{}</td>\n", he(&meta.resolution))?; }
-        if settings.col_codec       { write!(out, "<td>{}</td>\n", he(&meta.codec))?; }
-        if settings.col_duration    { write!(out, "<td>{}</td>\n", he(&meta.duration))?; }
-        if settings.col_bit_depth   { write!(out, "<td>{}</td>\n", he(&meta.bit_depth))?; }
-        if settings.col_chroma      { write!(out, "<td>{}</td>\n", he(&meta.chroma))?; }
-        if settings.col_color_space { write!(out, "<td>{}</td>\n", he(&meta.color_space))?; }
-        if settings.col_transfer    { write!(out, "<td>{}</td>\n", he(&meta.transfer))?; }
-        if settings.col_camera      { write!(out, "<td>{}</td>\n", he(&meta.camera))?; }
-        if settings.col_iso         { write!(out, "<td>{}</td>\n", he(&meta.iso))?; }
-        if settings.col_white_balance { write!(out, "<td>{}</td>\n", he(&meta.white_balance))?; }
-        if settings.col_sample_rate { write!(out, "<td>{}</td>\n", he(&meta.sample_rate))?; }
-
+        for (i, c) in columns.iter().enumerate() {
+            write!(out, "<td{}>{}</td>\n", gs(i), he((c.value)(meta)))?;
+        }
         if has_hash {
-            write!(out, "<td class=\"hash\">{}</td>\n", he(hash))?;
+            write!(out, "<td class=\"hash gs\">{}</td>\n", he(hash))?;
         }
 
         write!(out, "</tr>\n")?;

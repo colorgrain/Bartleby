@@ -179,6 +179,7 @@ pub struct Settings {
     //
     // All columns are enabled by default. The user can disable columns that are
     // not relevant to their workflow via the Settings modal (gear button).
+    // These are the defaults: a job can have its own set (see `with_columns`).
 
     /// File name with extension. Example: `"A001C001_240101.mov"`.
     pub col_name: bool,
@@ -225,8 +226,17 @@ pub struct Settings {
     /// Audio sample rate. Example: `"48 kHz"`, `"96 kHz"`.
     pub col_sample_rate: bool,
 
-    /// Full 32-character hexadecimal MD5 digest.
-    /// Empty in copy-only mode (no hashing is performed without verify=true).
+    /// Audio codec. Example: `"PCM"`, `"AAC"`.
+    pub col_audio_codec: bool,
+
+    /// Audio bit depth. Example: `"24 bit"`.
+    pub col_audio_bit_depth: bool,
+
+    /// Audio channels. Example: `"4 ch (4 × mono)"`.
+    pub col_audio_channels: bool,
+
+    /// Checksum column, whatever the job's hash algorithm.
+    /// The field keeps its historical name so existing settings files still apply.
     pub col_md5: bool,
 
     // ── Report generation flags ───────────────────────────────────────────────
@@ -381,6 +391,9 @@ impl Default for Settings {
             col_iso:         true,
             col_white_balance: true,
             col_sample_rate: true,
+            col_audio_codec: true,
+            col_audio_bit_depth: true,
+            col_audio_channels: true,
             col_md5:         true,
 
             hash_algo: "md5".to_string(), // MD5 by default — universal and fast enough
@@ -542,6 +555,19 @@ impl Settings {
         }
     }
 
+    /// These settings with the report columns of one job. `columns` maps
+    /// `col_*` field names to their state; any other key is ignored, and
+    /// columns it does not mention keep their default.
+    pub fn with_columns(self, columns: &std::collections::HashMap<String, bool>) -> Self {
+        let Ok(mut json) = serde_json::to_value(&self) else { return self; };
+        for (key, on) in columns {
+            if key.starts_with("col_") && json.get(key).is_some_and(|v| v.is_boolean()) {
+                json[key] = (*on).into();
+            }
+        }
+        serde_json::from_value(json).unwrap_or(self)
+    }
+
     /// Folder holding settings.json and bartleby.log.
     pub fn config_dir() -> std::path::PathBuf {
         config_path().parent().map(|p| p.to_path_buf()).unwrap_or_else(|| ".".into())
@@ -593,6 +619,20 @@ mod tests {
         let st: Settings = serde_json::from_str(r#"{"theme":"dark","skin":"adwaita"}"#).unwrap();
         assert_eq!(st.theme, "dark");
         assert!(st.custom_themes.is_empty());
+    }
+
+    #[test]
+    fn job_columns_override_the_defaults_only() {
+        let base = Settings { company: "Studio".into(), col_iso: false, ..Settings::default() };
+        let cols = std::collections::HashMap::from([
+            ("col_codec".to_string(), false),
+            ("col_iso".to_string(), true),
+            ("col_unknown".to_string(), false),
+            ("gen_pdf".to_string(), false),
+        ]);
+        let s = base.with_columns(&cols);
+        assert!(!s.col_codec && s.col_iso && s.col_name && s.gen_pdf);
+        assert_eq!(s.company, "Studio");
     }
 
     #[test]

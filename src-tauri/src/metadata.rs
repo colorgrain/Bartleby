@@ -80,14 +80,15 @@ pub struct FileMeta {
     /// Empty for audio files and non-media files.
     pub resolution:   String,
 
-    /// Normalised codec name. Example: `"H.264"`, `"ProRes"`, `"JPEG"`, `"FLAC"`.
+    /// Normalised picture codec. Example: `"H.264"`, `"ProRes"`, `"JPEG"`.
+    /// Empty for audio files (see `audio_codec`).
     pub codec:        String,
 
     /// Playback duration as `HH:MM:SS` or `MM:SS`. Example: `"01:32:07"`, `"03:45"`.
     /// Empty for still images.
     pub duration:     String,
 
-    /// Bit depth per channel. Example: `"10 bit"`, `"16 bit"`.
+    /// Picture bit depth per channel. Example: `"10 bit"`, `"16 bit"`.
     pub bit_depth:    String,
 
     /// Chroma subsampling ratio (video only). Example: `"4:2:0"`, `"4:2:2"`.
@@ -110,8 +111,21 @@ pub struct FileMeta {
     /// White balance as recorded by the camera. Example: `"5600K"`.
     pub white_balance: String,
 
+    // Sound: audio files and the audio tracks of video files. When the tracks
+    // of a file differ, each distinct value is listed: "PCM / AAC".
+
+    /// Audio codec. Example: `"PCM"`, `"AAC"`, `"PCM float"`.
+    pub audio_codec:  String,
+
+    /// Audio bit depth. Example: `"24 bit"`. Empty for lossy codecs.
+    pub audio_bit_depth: String,
+
     /// Audio sample rate. Example: `"48 kHz"`, `"96 kHz"`.
     pub sample_rate:  String,
+
+    /// Total channel count and how tracks hold them.
+    /// Example: `"2 ch (stereo)"`, `"4 ch (4 × mono)"`.
+    pub audio_channels: String,
 }
 
 // ── File type classification ──────────────────────────────────────────────────
@@ -498,7 +512,8 @@ fn mediainfo_colour_value(v: &str) -> String {
     }
 }
 
-/// Fills gamut, log curve, camera, ISO and white balance from camera metadata.
+/// Fills gamut, log curve, camera, ISO and white balance from camera metadata,
+/// and the sound fields from the audio tracks (same mediainfo call).
 ///
 /// Sources are applied from least to most trusted, each one overriding the
 /// previous values it provides (see `camera_meta` for the rationale):
@@ -513,6 +528,7 @@ fn mediainfo_colour_value(v: &str) -> String {
 fn query_camera(path: &Path, ext: &str, meta: &mut FileMeta) {
     if let Some(json) = run_json(path) {
         apply_mediainfo_json(&json, meta);
+        apply_audio_tracks(&json, meta);
     }
     if ext == "mxf" {
         let m = crate::camera_meta::read_mxf(path);
@@ -691,20 +707,79 @@ fn spec_bit_depth(codec: &str, profile: &str) -> Option<u32> {
     }
 }
 
-/// Queries audio metadata: codec, bit depth, sample rate, and total duration.
-///
-/// All fields come from the `Audio` section except duration (from `General`).
+/// Queries audio metadata: codec, bit depth, sample rate, channels, and total
+/// duration (from the `General` section).
 fn query_audio(path: &Path, meta: &mut FileMeta) {
-    if let Some(fields) = run_inform(path, "Audio;%Format%|%BitDepth%|%SamplingRate%\\n") {
-        let f  = fields.get(0).cloned().unwrap_or_default();
-        let b  = fields.get(1).cloned().unwrap_or_default();
-        let sr = fields.get(2).cloned().unwrap_or_default();
-        if !f.is_empty()  { meta.codec       = friendly_codec(&f); }
-        if !b.is_empty()  { meta.bit_depth   = format!("{} bit", first_number(&b)); }
-        if !sr.is_empty() { meta.sample_rate = format_sample_rate(&sr); }
+    if let Some(json) = run_json(path) {
+        apply_audio_tracks(&json, meta);
     }
     if let Some(fields) = run_inform(path, "General;%Duration%") {
         if let Some(d) = fields.get(0) { meta.duration = format_duration(d); }
+    }
+}
+
+/// Fills the sound fields from every `Audio` track of a mediainfo JSON output.
+fn apply_audio_tracks(json: &serde_json::Value, meta: &mut FileMeta) {
+    let Some(tracks) = json["media"]["track"].as_array() else { return; };
+    let s = |t: &serde_json::Value, k: &str| t[k].as_str().unwrap_or("").trim().to_string();
+    // Distinct values in track order.
+    fn add(list: &mut Vec<String>, v: String) {
+        if !v.is_empty() && !list.contains(&v) { list.push(v); }
+    }
+    let (mut codecs, mut depths, mut rates) = (Vec::new(), Vec::new(), Vec::new());
+    let mut layouts: Vec<String> = Vec::new(); // one per track
+    let mut total = 0u32;
+
+    for t in tracks.iter().filter(|t| t["@type"].as_str() == Some("Audio")) {
+        add(&mut codecs, audio_codec_name(&s(t, "Format"), &s(t, "Format_Profile")));
+        let depth = first_number(&s(t, "BitDepth"));
+        if !depth.is_empty() { add(&mut depths, format!("{} bit", depth)); }
+        // First number: AAC-HE lists two rates, "48000 / 24000".
+        let rate = first_number(&s(t, "SamplingRate"));
+        if !rate.is_empty() { add(&mut rates, format_sample_rate(&rate)); }
+
+        let n: u32 = first_number(&s(t, "Channels")).parse().unwrap_or(0);
+        total += n;
+        match n {
+            0 => {}
+            1 => layouts.push("mono".into()),
+            // Two channels are called stereo only when the file says left + right.
+            2 if s(t, "ChannelLayout") == "L R" => layouts.push("stereo".into()),
+            n => layouts.push(format!("{} ch", n)),
+        }
+    }
+    meta.audio_codec     = codecs.join(" / ");
+    meta.audio_bit_depth = depths.join(" / ");
+    meta.sample_rate     = rates.join(" / ");
+    if total > 0 { meta.audio_channels = channel_summary(total, &layouts); }
+}
+
+/// `(4, [mono ×4])` → `"4 ch (4 × mono)"`; a single track of unnamed layout → `"6 ch"`.
+fn channel_summary(total: u32, layouts: &[String]) -> String {
+    let mut groups: Vec<(&str, usize)> = Vec::new();
+    for l in layouts {
+        match groups.last_mut() {
+            Some((name, n)) if *name == l.as_str() => *n += 1,
+            _ => groups.push((l.as_str(), 1)),
+        }
+    }
+    let detail = match groups.as_slice() {
+        [(name, 1)] if name.ends_with(" ch") => String::new(),
+        [(name, 1)] => format!(" ({})", name),
+        _ => format!(" ({})", groups.iter()
+            .map(|(name, n)| format!("{} × {}", n, name))
+            .collect::<Vec<_>>().join(" + ")),
+    };
+    format!("{} ch{}", total, detail)
+}
+
+/// Audio codec label. mediainfo reports 32-bit float WAVs as PCM with the
+/// "Float" profile, and MP2 / MP3 as "MPEG Audio" with the layer as profile.
+fn audio_codec_name(format: &str, profile: &str) -> String {
+    match (format.to_uppercase().as_str(), profile) {
+        ("PCM", p) if p.contains("Float")          => "PCM float".into(),
+        ("MPEG AUDIO", p) if p.contains("Layer 2") => "MP2".into(),
+        _ => friendly_codec(format),
     }
 }
 
@@ -800,44 +875,17 @@ pub fn write_csv(
     write_custom_header_csv(&mut f, settings, src_path, src_total_bytes, destinations, comment, location)?;
 
     let has_status = entries.iter().any(|(_, _, s)| s.is_some());
-    let has_hash   = !hash_col.is_empty();
+    let hash_col   = crate::report_columns::hash_label(settings, hash_col);
+    let columns    = crate::report_columns::enabled(settings);
 
-    let mut headers: Vec<&str> = Vec::new();
-    if settings.col_name        { headers.push("Name"); }
-    if settings.col_type        { headers.push("Type"); }
-    if settings.col_size        { headers.push("Size"); }
-    if settings.col_resolution  { headers.push("Resolution"); }
-    if settings.col_codec       { headers.push("Codec"); }
-    if settings.col_duration    { headers.push("Duration"); }
-    if settings.col_bit_depth   { headers.push("Bit Depth"); }
-    if settings.col_chroma      { headers.push("Chroma Subsampling"); }
-    if settings.col_color_space { headers.push("Gamut"); }
-    if settings.col_transfer    { headers.push("Gamma / Log"); }
-    if settings.col_camera      { headers.push("Camera"); }
-    if settings.col_iso         { headers.push("ISO"); }
-    if settings.col_white_balance { headers.push("White Balance"); }
-    if settings.col_sample_rate { headers.push("Sample Rate"); }
-    if has_status               { headers.push("Status"); }
-    if has_hash                 { headers.push(hash_col); }
+    let mut headers: Vec<&str> = columns.iter().map(|c| c.csv_label).collect();
+    if has_status           { headers.push("Status"); }
+    if !hash_col.is_empty() { headers.push(hash_col); }
 
     writeln!(f, "{}", headers.join(","))?;
 
     for (meta, hash, ok) in entries {
-        let mut cols: Vec<String> = Vec::new();
-        if settings.col_name        { cols.push(csv_escape(&meta.name)); }
-        if settings.col_type        { cols.push(csv_escape(&meta.file_type)); }
-        if settings.col_size        { cols.push(meta.size_human.clone()); }
-        if settings.col_resolution  { cols.push(meta.resolution.clone()); }
-        if settings.col_codec       { cols.push(csv_escape(&meta.codec)); }
-        if settings.col_duration    { cols.push(meta.duration.clone()); }
-        if settings.col_bit_depth   { cols.push(meta.bit_depth.clone()); }
-        if settings.col_chroma      { cols.push(meta.chroma.clone()); }
-        if settings.col_color_space { cols.push(csv_escape(&meta.color_space)); }
-        if settings.col_transfer    { cols.push(csv_escape(&meta.transfer)); }
-        if settings.col_camera      { cols.push(csv_escape(&meta.camera)); }
-        if settings.col_iso         { cols.push(csv_escape(&meta.iso)); }
-        if settings.col_white_balance { cols.push(csv_escape(&meta.white_balance)); }
-        if settings.col_sample_rate { cols.push(meta.sample_rate.clone()); }
+        let mut cols: Vec<String> = columns.iter().map(|c| csv_escape((c.value)(meta))).collect();
         if has_status {
             cols.push(match ok {
                 Some(true)  => "OK".to_string(),
@@ -845,7 +893,7 @@ pub fn write_csv(
                 None        => String::new(),
             });
         }
-        if has_hash { cols.push(hash.clone()); }
+        if !hash_col.is_empty() { cols.push(hash.clone()); }
         writeln!(f, "{}", cols.join(","))?;
     }
     Ok(())
@@ -1124,6 +1172,38 @@ mod tests {
         let mut e = String::new();
         set_label(&mut e, "UL 0E06040101010001".into());
         assert_eq!(e, "UL 0E06040101010001");
+    }
+
+    #[test]
+    fn audio_tracks_of_a_video_fill_the_sound_fields() {
+        let sound = |tracks: serde_json::Value| {
+            let mut m = FileMeta { codec: "ProRes".into(), bit_depth: "12 bit".into(), ..Default::default() };
+            apply_audio_tracks(&serde_json::json!({"media": {"track": tracks}}), &mut m);
+            // Picture fields are never touched.
+            assert_eq!((m.codec.as_str(), m.bit_depth.as_str()), ("ProRes", "12 bit"));
+            [m.audio_codec, m.audio_bit_depth, m.sample_rate, m.audio_channels]
+        };
+        // Atomos ProRes RAW: one stereo track.
+        let stereo = serde_json::json!({"@type": "Audio", "Format": "PCM", "BitDepth": "24",
+            "SamplingRate": "48000", "Channels": "2", "ChannelLayout": "L R"});
+        assert_eq!(sound(serde_json::json!([{"@type": "General"}, stereo])),
+                   ["PCM", "24 bit", "48 kHz", "2 ch (stereo)"]);
+        // Sony / Canon MXF: four mono tracks.
+        let mono = serde_json::json!({"@type": "Audio", "Format": "PCM", "BitDepth": "24",
+            "SamplingRate": "48000", "Channels": "1"});
+        assert_eq!(sound(serde_json::json!([mono, mono, mono, mono])),
+                   ["PCM", "24 bit", "48 kHz", "4 ch (4 × mono)"]);
+        // Different tracks: distinct values are listed.
+        let aac = serde_json::json!({"@type": "Audio", "Format": "AAC",
+            "SamplingRate": "48000 / 24000", "Channels": "1"});
+        assert_eq!(sound(serde_json::json!([stereo, aac])),
+                   ["PCM / AAC", "24 bit", "48 kHz", "3 ch (1 × stereo + 1 × mono)"]);
+        // Two channels without a declared layout are not called stereo.
+        let f32_wav = serde_json::json!({"@type": "Audio", "Format": "PCM", "Format_Profile": "Float",
+            "BitDepth": "32", "SamplingRate": "96000", "Channels": "2"});
+        assert_eq!(sound(serde_json::json!([f32_wav])), ["PCM float", "32 bit", "96 kHz", "2 ch"]);
+        // No audio track: everything stays empty.
+        assert_eq!(sound(serde_json::json!([{"@type": "Video"}])), ["", "", "", ""]);
     }
 
     #[test]
