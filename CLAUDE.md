@@ -59,6 +59,7 @@ src-tauri/src/          ← Rust backend
   verify_engine.rs      ← Parses .md5/.sha1/.xxh*/.c4/.mhl files and re-hashes media
   mhl_report.rs         ← ASC MHL v2.0 writer: generations + ascmhl_chain.xml in {root}/ascmhl/
   metadata.rs           ← mediainfo CLI wrapper + CSV generation
+  report_columns.rs     ← Single table of the report columns (File / Picture / Sound), used by CSV, PDF and HTML
   camera_meta.rs        ← Vendor camera metadata mediainfo misses: MXF gamut/log labels, Sony XML sidecar, R3D header
   pdf_report.rs         ← printpdf PDF visual report generator
   pdf_fonts.rs          ← PDF fonts: embedded Noto Sans (fonts/, OFL) + system TrueType fallbacks, '?' last
@@ -130,6 +131,12 @@ ffmpeg (video thumbnails, audio waveforms) and mediainfo (metadata) are bundled 
 The log file `bartleby.log` lives next to it.
 
 `#[serde(default)]` on the struct ensures forward compatibility: fields absent from older settings files are filled from `Default` without error.
+
+The Report tweaks tab has no Save button: every change is saved (`saveReportFieldsSoon` / `flushReportFields` in `main.js`). Release builds are single-instance (`tauri-plugin-single-instance`, first plugin registered), because each instance rewrites the whole `settings.json`; debug builds are not.
+
+### Report columns
+
+The `col_*` settings are the **defaults**. A job with its own set keeps it in `card.dataset.columns` and sends it as `report_columns` to `start_copy`, which applies it with `Settings::with_columns`; a job without one follows the defaults. To add a column: `FileMeta` field, `col_*` setting + default, one line in `report_columns::COLUMNS`, one entry in `REPORT_COLUMNS` (`main.js`). PDF and HTML leave out columns empty in the whole report; the CSV keeps all enabled ones. `col_md5` is the checksum column, whatever the algorithm.
 
 ### Window chrome & appearance (`src/appearance.js`)
 

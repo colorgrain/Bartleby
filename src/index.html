@@ -300,7 +300,7 @@
           </div>
 
           <div class="section-label-row">
-            <div class="modal-section-label">Active columns</div>
+            <div class="modal-section-label">Default columns for new jobs</div>
             <button type="button" class="help-btn" id="cols-help-btn" aria-label="How metadata is read" aria-expanded="false" aria-controls="cols-help-popover">
               <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>
             </button>
@@ -317,29 +317,18 @@
               <li><b>RAW formats.</b> ProRes RAW stores no gamut or log curve (they are chosen when debayering). RED and Blackmagic RAW colour settings are not decoded.</li>
               <li><b>Consumer and hybrid cameras</b> often tag log footage as BT.709. The report shows what the file declares, not what was shot.</li>
               <li><b>ISO, white balance, camera</b> depend on what each camera or external recorder writes.</li>
+              <li><b>Sound.</b> Read from the audio tracks of each clip. MediaInfo does not see the audio of RED R3D files:
+                an empty cell there does not mean the clip is mute.</li>
               <li><b>Sidecar files.</b> Copy whole cards: a clip copied without its XML loses the information it holds.</li>
             </ul>
+            <p>In PDF and HTML reports, a column empty for every file is left out. The CSV always has all the active columns.</p>
+            <h4>One job, its own columns</h4>
+            <p>Each job can have its own set: <b>Report settings</b> button on the job.</p>
             <h4>Advanced users</h4>
             <p>Complete the report with the information from the shoot, as given by the camera department, in the job's <b>Report note</b>
               (<b>T</b> button on the job): gamut / log, LUT or look, EI, white balance, shutter, lenses and filters, frame rate, camera report remarks.</p>
           </div>
-          <div class="card modal-card col-grid">
-            <label class="toggle-label"><input type="checkbox" data-col="col_name"><span class="toggle-track"><span class="toggle-thumb"></span></span>Name</label>
-            <label class="toggle-label"><input type="checkbox" data-col="col_type"><span class="toggle-track"><span class="toggle-thumb"></span></span>Type</label>
-            <label class="toggle-label"><input type="checkbox" data-col="col_size"><span class="toggle-track"><span class="toggle-thumb"></span></span>Size</label>
-            <label class="toggle-label"><input type="checkbox" data-col="col_resolution"><span class="toggle-track"><span class="toggle-thumb"></span></span>Resolution</label>
-            <label class="toggle-label"><input type="checkbox" data-col="col_codec"><span class="toggle-track"><span class="toggle-thumb"></span></span>Codec</label>
-            <label class="toggle-label"><input type="checkbox" data-col="col_duration"><span class="toggle-track"><span class="toggle-thumb"></span></span>Duration</label>
-            <label class="toggle-label"><input type="checkbox" data-col="col_bit_depth"><span class="toggle-track"><span class="toggle-thumb"></span></span>Bit Depth</label>
-            <label class="toggle-label"><input type="checkbox" data-col="col_chroma"><span class="toggle-track"><span class="toggle-thumb"></span></span>Chroma</label>
-            <label class="toggle-label"><input type="checkbox" data-col="col_color_space"><span class="toggle-track"><span class="toggle-thumb"></span></span>Gamut</label>
-            <label class="toggle-label"><input type="checkbox" data-col="col_transfer"><span class="toggle-track"><span class="toggle-thumb"></span></span>Gamma / Log</label>
-            <label class="toggle-label"><input type="checkbox" data-col="col_camera"><span class="toggle-track"><span class="toggle-thumb"></span></span>Camera</label>
-            <label class="toggle-label"><input type="checkbox" data-col="col_iso"><span class="toggle-track"><span class="toggle-thumb"></span></span>ISO</label>
-            <label class="toggle-label"><input type="checkbox" data-col="col_white_balance"><span class="toggle-track"><span class="toggle-thumb"></span></span>White Balance</label>
-            <label class="toggle-label"><input type="checkbox" data-col="col_sample_rate"><span class="toggle-track"><span class="toggle-thumb"></span></span>Sample Rate</label>
-            <label class="toggle-label"><input type="checkbox" data-col="col_md5"><span class="toggle-track"><span class="toggle-thumb"></span></span>MD5</label>
-          </div>
+          <div class="card modal-card col-groups" id="s-columns"></div>
 
           <div class="modal-section-label">Behaviour</div>
           <div class="card modal-card">
@@ -510,6 +499,11 @@
     <input id="rset-report-subfolder" class="modal-input" type="text"
            placeholder="e.g. Reports (leave blank for none)" spellcheck="false" />
     <div class="struct-hint">%date, %day, %project, %source — leave blank for default.</div>
+    <div class="section-label-row" style="margin-top:6px">
+      <div class="modal-section-label">Columns</div>
+      <button type="button" class="flat-btn" id="rset-columns-reset" title="Use the columns of Settings → Report tweaks">Reset to defaults</button>
+    </div>
+    <div class="card modal-card col-groups" id="rset-columns"></div>
     <div class="modal-btn-row">
       <button id="rset-cancel" class="action-btn">Cancel</button>
       <button id="rset-ok"     class="action-btn suggested">OK</button>

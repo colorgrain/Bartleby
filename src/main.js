@@ -575,6 +575,96 @@ document.querySelectorAll('.settings-close-btn').forEach(function(btn) {
     btn.addEventListener('click', function() { settingsOverlay.classList.add('hidden'); });
 });
 
+// ── Report columns ────────────────────────────────────────────────────────────
+// Same columns, groups and order as report_columns.rs. The keys are fields of
+// the Rust Settings struct, where they hold the defaults; a job with its own
+// set keeps it in card.dataset.columns (JSON {key: bool}).
+var REPORT_COLUMNS = [
+    { title: 'File', cols: [
+        ['col_name', 'Name'], ['col_type', 'Type'], ['col_size', 'Size'],
+        ['col_duration', 'Duration'], ['col_md5', 'Checksum'],
+    ] },
+    { title: 'Picture', cols: [
+        ['col_resolution', 'Resolution'], ['col_codec', 'Codec'], ['col_bit_depth', 'Bit Depth'],
+        ['col_chroma', 'Chroma'], ['col_color_space', 'Gamut'], ['col_transfer', 'Gamma / Log'],
+        ['col_camera', 'Camera'], ['col_iso', 'ISO'], ['col_white_balance', 'White Balance'],
+    ] },
+    { title: 'Sound', cols: [
+        ['col_audio_codec', 'Codec'], ['col_audio_bit_depth', 'Bit Depth'],
+        ['col_sample_rate', 'Sample Rate'], ['col_audio_channels', 'Channels'],
+    ] },
+];
+
+// Fills `container` with the column toggles, one switch per group on top.
+function buildColumnToggles(container) {
+    REPORT_COLUMNS.forEach(function(group) {
+        var box  = document.createElement('div');
+        box.className = 'col-group';
+        var head = document.createElement('div');
+        head.className = 'col-group-head';
+        head.appendChild(document.createTextNode(group.title));
+        var all = makeJobToggle('col-group-all', 'All', false);
+        all.title = 'Show or hide the whole group';
+        head.appendChild(all);
+        box.appendChild(head);
+
+        var grid = document.createElement('div');
+        grid.className = 'col-grid';
+        group.cols.forEach(function(c) {
+            var lbl = makeJobToggle('col-chk', c[1], false);
+            lbl.querySelector('input').dataset.col = c[0];
+            grid.appendChild(lbl);
+        });
+        box.appendChild(grid);
+        container.appendChild(box);
+
+        all.querySelector('input').addEventListener('change', function() {
+            var on = this.checked;
+            grid.querySelectorAll('[data-col]').forEach(function(cb) { cb.checked = on; });
+        });
+        grid.addEventListener('change', function() { syncColumnGroups(container); });
+    });
+}
+
+// The group switch is on when every column of the group is.
+function syncColumnGroups(container) {
+    container.querySelectorAll('.col-group').forEach(function(box) {
+        box.querySelector('.col-group-all').checked =
+            Array.from(box.querySelectorAll('[data-col]')).every(function(cb) { return cb.checked; });
+    });
+}
+
+function setColumnToggles(container, columns) {
+    container.querySelectorAll('[data-col]').forEach(function(cb) {
+        cb.checked = !!columns[cb.dataset.col];
+    });
+    syncColumnGroups(container);
+}
+
+function readColumnToggles(container) {
+    var columns = {};
+    container.querySelectorAll('[data-col]').forEach(function(cb) {
+        columns[cb.dataset.col] = cb.checked;
+    });
+    return columns;
+}
+
+function defaultColumns() {
+    var columns = {};
+    REPORT_COLUMNS.forEach(function(group) {
+        group.cols.forEach(function(c) { columns[c[0]] = !!(currentSettings && currentSettings[c[0]]); });
+    });
+    return columns;
+}
+
+// The job's own columns, or null when it follows the defaults.
+function jobColumns(card) {
+    try { return JSON.parse(card.dataset.columns || 'null'); } catch(e) { return null; }
+}
+
+buildColumnToggles(document.getElementById('s-columns'));
+buildColumnToggles(document.getElementById('rset-columns'));
+
 // Report tweaks tab — populate fields from currentSettings.
 function populateReportFields() {
     document.getElementById('s-company').value = currentSettings.company       || '';
@@ -586,9 +676,7 @@ function populateReportFields() {
     if (logoEl) logoEl.value = currentSettings.logo_path || '';
     var a1 = document.getElementById('s-accent1');
     if (a1) a1.value = currentSettings.accent_color_1 || '#1F9EDE';
-    document.querySelectorAll('[data-col]').forEach(function(cb) {
-        cb.checked = !!currentSettings[cb.dataset.col];
-    });
+    setColumnToggles(document.getElementById('s-columns'), currentSettings);
     var chkOpenEl = document.getElementById('chk-open');
     if (chkOpenEl) chkOpenEl.checked = currentSettings.open_dest || false;
 }
@@ -608,9 +696,7 @@ function saveReportFieldsSoon() {
     currentSettings.phone         = document.getElementById('s-phone').value;
     currentSettings.logo_path      = document.getElementById('s-logo').value;
     currentSettings.accent_color_1 = document.getElementById('s-accent1').value.toUpperCase();
-    document.querySelectorAll('#stab-report [data-col]').forEach(function(cb) {
-        currentSettings[cb.dataset.col] = cb.checked;
-    });
+    Object.assign(currentSettings, readColumnToggles(document.getElementById('s-columns')));
     currentSettings.open_dest = document.getElementById('chk-open').checked;
     clearTimeout(reportSaveTimer);
     reportSaveTimer = setTimeout(flushReportFields, 400);
@@ -1098,6 +1184,7 @@ function getJobs() {
             checksumName:     card.dataset.checksumName     || '',
             reportName:       card.dataset.reportName       || '',
             reportSubfolder:  card.dataset.reportSubfolder  || '',
+            columns:          jobColumns(card) || defaultColumns(),
         });
     });
     return result;
@@ -1187,6 +1274,7 @@ async function runJob(job) {
                     checksum_name_override: resolveNameTemplate(job.checksumName    || '', srcBase),
                     report_name_override:   resolveNameTemplate(job.reportName      || '', srcBase),
                     report_subfolder:       resolveNameTemplate(job.reportSubfolder || '', srcBase),
+                    report_columns:    job.columns || null,
                 }
             });
         } catch(e) {
@@ -2716,6 +2804,7 @@ document.querySelectorAll('#job-ctx-menu .ctx-item').forEach(function(item) {
     var csInput    = document.getElementById('rset-checksum-name');
     var rptInput   = document.getElementById('rset-report-name');
     var subInput   = document.getElementById('rset-report-subfolder');
+    var colsBox    = document.getElementById('rset-columns');
     var okBtn      = document.getElementById('rset-ok');
     var cancelBtn  = document.getElementById('rset-cancel');
     var activeCard = null;
@@ -2725,6 +2814,7 @@ document.querySelectorAll('#job-ctx-menu .ctx-item').forEach(function(item) {
         csInput.value  = jobCard.dataset.checksumName    || '';
         rptInput.value = jobCard.dataset.reportName      || '';
         subInput.value = jobCard.dataset.reportSubfolder || '';
+        setColumnToggles(colsBox, jobColumns(jobCard) || defaultColumns());
         overlay.classList.remove('hidden');
         csInput.focus();
     };
@@ -2735,12 +2825,22 @@ document.querySelectorAll('#job-ctx-menu .ctx-item').forEach(function(item) {
         activeCard.dataset.reportName      = rptInput.value.trim();
         activeCard.dataset.reportSubfolder = subInput.value.trim();
         var btn = activeCard.querySelector('.job-report-settings-btn');
-        var hasCustom = csInput.value.trim() || rptInput.value.trim() || subInput.value.trim();
+        // Only a set that differs from the defaults is kept: the others keep
+        // following Settings → Report tweaks.
+        var columns = readColumnToggles(colsBox);
+        var defaults = defaultColumns();
+        var ownColumns = Object.keys(columns).some(function(k) { return columns[k] !== defaults[k]; });
+        if (ownColumns) activeCard.dataset.columns = JSON.stringify(columns);
+        else            delete activeCard.dataset.columns;
+        var hasCustom = csInput.value.trim() || rptInput.value.trim() || subInput.value.trim() || ownColumns;
         if (btn) btn.classList.toggle('has-structure', !!hasCustom);
         overlay.classList.add('hidden');
         activeCard = null;
     }
 
+    document.getElementById('rset-columns-reset').addEventListener('click', function() {
+        setColumnToggles(colsBox, defaultColumns());
+    });
     okBtn.addEventListener('click', commit);
     cancelBtn.addEventListener('click', function() {
         overlay.classList.add('hidden');
@@ -2750,7 +2850,8 @@ document.querySelectorAll('#job-ctx-menu .ctx-item').forEach(function(item) {
         if (e.target === overlay) { overlay.classList.add('hidden'); activeCard = null; }
     });
     overlay.addEventListener('keydown', function(e) {
-        if (e.key === 'Enter') commit();
+        // On a button (Cancel, Reset to defaults), Enter presses that button.
+        if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') commit();
         if (e.key === 'Escape') { overlay.classList.add('hidden'); activeCard = null; }
     });
 })();
