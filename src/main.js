@@ -457,13 +457,13 @@ document.getElementById('ap-name-ok').addEventListener('click', async function()
 });
 
 // When the settings window closes, an unsaved colour preview is discarded and a
-// pending Report tweaks change is written (it has many close paths, so watch
+// pending change is written (it has many close paths, so watch
 // its `hidden` class instead).
 new MutationObserver(function() {
     if (settingsOverlay.classList.contains('hidden')) {
         showNameRow(false);
         if (apPreview) { apPreview = null; reapplyAppearance(); }
-        flushReportFields();
+        flushSettings();
     }
 }).observe(settingsOverlay, { attributes: true, attributeFilter: ['class'] });
 
@@ -480,7 +480,12 @@ BartlebyAppearance.initChrome({
 
 // Hamburger → open settings (Appearance tab active by default).
 menuBtn.addEventListener('click', function() {
-    if (currentSettings) { populateReportFields(); populateStructureFields(); refreshAppearanceTab(); }
+    if (currentSettings) {
+        populateReportFields(); populateStructureFields(); refreshAppearanceTab();
+        // First opening: the starting point. Later: what the reopening changed
+        // (a row left without a name is not kept) can be undone too.
+        reportHistory.record(); structureHistory.record();
+    }
     settingsOverlay.classList.remove('hidden');
 });
 
@@ -570,7 +575,7 @@ document.querySelectorAll('.settings-tab-btn').forEach(function(btn) {
     if (card) card.addEventListener('scroll', function() { if (!pop.classList.contains('hidden')) place(); });
 })();
 
-// Close buttons (Appearance, Report tweaks and About tabs).
+// Close buttons (every tab).
 document.querySelectorAll('.settings-close-btn').forEach(function(btn) {
     btn.addEventListener('click', function() { settingsOverlay.classList.add('hidden'); });
 });
@@ -681,37 +686,141 @@ function populateReportFields() {
     if (chkOpenEl) chkOpenEl.checked = currentSettings.open_dest || false;
 }
 
-// Every control of the Report tweaks tab is saved as soon as it changes: there
-// is no Save button, so closing the settings in any way never loses an edit.
-// The in-memory settings follow each keystroke; the disk write waits until
-// typing pauses.
-var reportSaveTimer = null;
+// Every control of the Report tweaks and Variables tabs is saved as soon as it
+// changes: there is no Save button, so closing the settings in any way never
+// loses an edit. The in-memory settings follow each keystroke; the disk write
+// waits until typing pauses. Ctrl+Z undoes (see "Undo / redo" below).
+var settingsSaveTimer = null;
 
-function saveReportFieldsSoon() {
-    if (!currentSettings) return;
-    currentSettings.project_title = document.getElementById('s-project').value;
-    currentSettings.company       = document.getElementById('s-company').value;
-    currentSettings.contact_name  = document.getElementById('s-contact').value;
-    currentSettings.email         = document.getElementById('s-email').value;
-    currentSettings.phone         = document.getElementById('s-phone').value;
-    currentSettings.logo_path      = document.getElementById('s-logo').value;
-    currentSettings.accent_color_1 = document.getElementById('s-accent1').value.toUpperCase();
-    Object.assign(currentSettings, readColumnToggles(document.getElementById('s-columns')));
-    currentSettings.open_dest = document.getElementById('chk-open').checked;
-    clearTimeout(reportSaveTimer);
-    reportSaveTimer = setTimeout(flushReportFields, 400);
+function saveSettingsSoon() {
+    clearTimeout(settingsSaveTimer);
+    settingsSaveTimer = setTimeout(flushSettings, 400);
 }
 
 // Writes a pending change now (settings closed, application quitting).
-async function flushReportFields() {
-    if (reportSaveTimer === null) return;
-    clearTimeout(reportSaveTimer);
-    reportSaveTimer = null;
+async function flushSettings() {
+    if (settingsSaveTimer === null) return;
+    clearTimeout(settingsSaveTimer);
+    settingsSaveTimer = null;
     await persistSettings();
 }
 
-document.getElementById('stab-report').addEventListener('input',  saveReportFieldsSoon);
-document.getElementById('stab-report').addEventListener('change', saveReportFieldsSoon);
+// Content of the Report tweaks tab: fields of the Rust Settings struct.
+function readReportFields() {
+    return Object.assign({
+        project_title:  document.getElementById('s-project').value,
+        company:        document.getElementById('s-company').value,
+        contact_name:   document.getElementById('s-contact').value,
+        email:          document.getElementById('s-email').value,
+        phone:          document.getElementById('s-phone').value,
+        logo_path:      document.getElementById('s-logo').value,
+        accent_color_1: document.getElementById('s-accent1').value.toUpperCase(),
+        open_dest:      document.getElementById('chk-open').checked,
+    }, readColumnToggles(document.getElementById('s-columns')));
+}
+
+function reportFieldsChanged(e) {
+    if (!currentSettings) return;
+    if (!reportHistory.record(typingKey(e))) return;
+    Object.assign(currentSettings, readReportFields());
+    saveSettingsSoon();
+}
+
+document.getElementById('stab-report').addEventListener('input',  reportFieldsChanged);
+document.getElementById('stab-report').addEventListener('change', reportFieldsChanged);
+
+// ── Undo / redo (Report tweaks and Variables tabs) ────────────────────────────
+// One history per tab, kept until the application quits. A step is a snapshot
+// of the whole tab. Consecutive edits of one text field are a single step, until
+// the typing pauses for a second.
+var HISTORY_MAX   = 200;
+var TYPING_PAUSE  = 1000;   // ms
+
+// snapshot() returns the tab's content, restore(content) shows and saves it.
+function makeHistory(snapshot, restore, onChange) {
+    var undo = [], redo = [];
+    var last = null;                    // JSON of the content shown
+    var lastKey = null, lastTime = 0;   // field being typed in
+
+    function go(from, to) {
+        if (!from.length) return;
+        to.push(last);
+        last = from.pop();
+        lastKey = null;
+        restore(JSON.parse(last));
+        onChange();
+    }
+    return {
+        // Call after any change. `key` identifies the text field being typed in
+        // (null for other changes). Returns false when nothing changed.
+        record: function(key) {
+            var now  = Date.now();
+            var snap = JSON.stringify(snapshot());
+            if (snap === last) return false;
+            var sameTyping = key && key === lastKey && now - lastTime < TYPING_PAUSE;
+            if (!sameTyping && last !== null) {
+                undo.push(last);
+                if (undo.length > HISTORY_MAX) undo.shift();
+            }
+            redo = [];
+            last = snap; lastKey = key || null; lastTime = now;
+            onChange();
+            return true;
+        },
+        undo:    function() { go(undo, redo); },
+        redo:    function() { go(redo, undo); },
+        canUndo: function() { return undo.length > 0; },
+        canRedo: function() { return redo.length > 0; },
+    };
+}
+
+// The text or colour input an event comes from, null for any other control.
+function typingKey(e) {
+    var el = e && e.target;
+    return el && el.tagName === 'INPUT' && el.type !== 'checkbox' ? el : null;
+}
+
+function updateUndoButtons() {
+    [['report', reportHistory], ['structure', structureHistory]].forEach(function(pair) {
+        document.getElementById(pair[0] + '-undo').disabled = !pair[1].canUndo();
+        document.getElementById(pair[0] + '-redo').disabled = !pair[1].canRedo();
+    });
+}
+
+var reportHistory = makeHistory(readReportFields, function(fields) {
+    Object.assign(currentSettings, fields);
+    populateReportFields();
+    saveSettingsSoon();
+    refreshPreviewSoon();   // %project
+}, updateUndoButtons);
+
+var structureHistory = makeHistory(readStructureFields, function(fields) {
+    showStructureFields(fields);
+    applyStructureFields();
+}, updateUndoButtons);
+
+['report', 'structure'].forEach(function(tab) {
+    var history = tab === 'report' ? reportHistory : structureHistory;
+    document.getElementById(tab + '-undo').addEventListener('click', function() { history.undo(); });
+    document.getElementById(tab + '-redo').addEventListener('click', function() { history.redo(); });
+});
+
+// Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y (Cmd on macOS) on the visible tab. It replaces
+// the text field's own undo, which knows nothing of removed rows or switches.
+document.addEventListener('keydown', function(e) {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    if (settingsOverlay.classList.contains('hidden')) return;
+    var key = e.key.toLowerCase();
+    var isUndo = key === 'z' && !e.shiftKey;
+    var isRedo = (key === 'z' && e.shiftKey) || key === 'y';
+    if (!isUndo && !isRedo) return;
+    var history = !document.getElementById('stab-report').classList.contains('hidden')    ? reportHistory
+                : !document.getElementById('stab-structure').classList.contains('hidden') ? structureHistory
+                : null;
+    if (!history || !currentSettings) return;
+    e.preventDefault();
+    if (isUndo) history.undo(); else history.redo();
+});
 
 // %project shown in the folder previews follows the new title.
 document.getElementById('s-project').addEventListener('change', function() { refreshPreviewSoon(); });
@@ -726,7 +835,7 @@ document.getElementById('s-logo-btn').addEventListener('click', async function()
         });
         if (path) {
             document.getElementById('s-logo').value = path;
-            saveReportFieldsSoon();
+            reportFieldsChanged();
         }
     } catch(e) {
         console.warn('Logo picker failed:', e);
@@ -736,7 +845,7 @@ document.getElementById('s-logo-btn').addEventListener('click', async function()
 // Logo picker — Clear.
 document.getElementById('s-logo-clear').addEventListener('click', function() {
     document.getElementById('s-logo').value = '';
-    saveReportFieldsSoon();
+    reportFieldsChanged();
 });
 
 // ── Job queue management ──────────────────────────────────────────────────────
@@ -1508,7 +1617,7 @@ cancelBtn.addEventListener('click', async function() {
                 userCancelledQueue = true;
                 try { await invoke('cancel_copy'); } catch(e) {}
             }
-            await flushReportFields();
+            await flushSettings();
             try { await invoke('quit_app'); } catch(e) {}
         });
     } catch(e) { console.warn('close guard setup failed:', e); }
@@ -2909,15 +3018,60 @@ function addStructPresetRow(container, preset) {
 
 function populateStructureFields() {
     if (!currentSettings) return;
-    document.getElementById('s-date-format').value = currentSettings.folder_var_date_format || '%Y-%m-%d';
-    document.getElementById('s-shoot-day').value   = currentSettings.folder_shoot_day || '';
+    showStructureFields({
+        date_format: currentSettings.folder_var_date_format || '%Y-%m-%d',
+        shoot_day:   currentSettings.folder_shoot_day || '',
+        variables:   currentSettings.folder_variables || [],
+        presets:     currentSettings.folder_presets || [],
+    });
+}
+
+function showStructureFields(f) {
+    document.getElementById('s-date-format').value = f.date_format;
+    document.getElementById('s-shoot-day').value   = f.shoot_day;
     updateDateSample();
     var fvarList = document.getElementById('s-fvar-list');
     fvarList.innerHTML = '';
-    (currentSettings.folder_variables || []).forEach(function(fv) { addFolderVarCard(fvarList, fv); });
+    f.variables.forEach(function(fv) { addFolderVarCard(fvarList, fv); });
     var presetList = document.getElementById('s-preset-list');
     presetList.innerHTML = '';
-    (currentSettings.folder_presets || []).forEach(function(p) { addStructPresetRow(presetList, p); });
+    f.presets.forEach(function(p) { addStructPresetRow(presetList, p); });
+}
+
+// What the tab shows, unfinished rows included (for undo).
+function readStructureFields() {
+    return {
+        date_format: document.getElementById('s-date-format').value,
+        shoot_day:   document.getElementById('s-shoot-day').value,
+        variables: Array.from(document.querySelectorAll('#s-fvar-list .folder-var-card')).map(function(card) {
+            return {
+                name:   card.querySelector('.fvar-name').value,
+                values: Array.from(card.querySelectorAll('.struct-value-input')).map(function(i) { return i.value; }),
+            };
+        }),
+        presets: Array.from(document.querySelectorAll('#s-preset-list .struct-preset-row')).map(function(row) {
+            return {
+                name:     row.querySelector('.struct-preset-name').value,
+                template: row.querySelector('.struct-preset-tmpl').value,
+            };
+        }),
+    };
+}
+
+// Saves what the tab shows (rows without a name are not kept).
+function applyStructureFields() {
+    if (!currentSettings) return;
+    currentSettings.folder_var_date_format =
+        document.getElementById('s-date-format').value.trim() || '%Y-%m-%d';
+    currentSettings.folder_shoot_day  = document.getElementById('s-shoot-day').value.trim();
+    currentSettings.folder_variables  = collectFolderVars();
+    currentSettings.folder_presets    = collectStructPresets();
+    saveSettingsSoon();
+    refreshPreviewSoon();
+}
+
+function structureFieldsChanged(e) {
+    if (currentSettings && structureHistory.record(typingKey(e))) applyStructureFields();
 }
 
 function addFolderVarCard(container, fvar) {
@@ -3005,24 +3159,11 @@ function collectStructPresets() {
         addStructPresetRow(document.getElementById('s-preset-list'), null);
     });
 
-    var cancelBtn = document.getElementById('structure-cancel');
-    if (cancelBtn) cancelBtn.addEventListener('click', function() {
-        settingsOverlay.classList.add('hidden');
-    });
-    var saveBtn = document.getElementById('structure-save');
-    if (saveBtn) saveBtn.addEventListener('click', async function() {
-        if (!currentSettings) return;
-        currentSettings.folder_var_date_format =
-            document.getElementById('s-date-format').value.trim() || '%Y-%m-%d';
-        currentSettings.folder_shoot_day  = document.getElementById('s-shoot-day').value.trim();
-        currentSettings.folder_variables  = collectFolderVars();
-        currentSettings.folder_presets    = collectStructPresets();
-        jobsContainer.querySelectorAll('.job-group').forEach(function(card) {
-            syncJobTemplateInput(card);
-        });
-        await persistSettings();
-        settingsOverlay.classList.add('hidden');
-        refreshPreviewSoon();
+    // Typing, and the add / remove buttons (their own handlers run first).
+    var panel = document.getElementById('stab-structure');
+    panel.addEventListener('input', structureFieldsChanged);
+    panel.addEventListener('click', function(e) {
+        if (!e.target.closest('#structure-undo, #structure-redo')) structureFieldsChanged();
     });
 })();
 
