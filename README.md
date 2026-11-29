@@ -26,13 +26,14 @@ Built with [Tauri v2](https://tauri.app/) (Rust backend + plain HTML/CSS/JS fron
 - **Checksum files** compatible with `md5sum -c`, `sha1sum -c` and `xxhsum -c`
 - **ASC MHL v2.0 histories** that travel with the card (`{card}/ascmhl/`): generations, `ascmhl_chain.xml`, append-only; a card's existing history is continued (`verified` / `failed` / `original`). Output validated with the reference `ascmhl` tool
 - **Standalone verification window**: verify any checksum or MHL file with live per-file results, pause/resume/cancel, HTML report export, and post-verification MHL generation
-- **Metadata reports**: CSV, self-contained HTML, PDF with thumbnails — all optional, configurable per job; full hashes, Unicode file names, camera gamut / log read from MXF, Sony XML and RED R3D metadata
+- **Metadata reports**: CSV, self-contained HTML, PDF with thumbnails — all optional, configurable per job; full hashes, Unicode file names, camera gamut / log read from MXF, Sony XML and RED R3D metadata, sound of video files (codec, bit depth, sample rate, channels)
+- **Report layouts**: File / Picture / Sound column groups, chosen per job or as defaults; landscape (a column per value) or portrait (a column per group, a line per value); light theme for printing or dark theme for screens, picked from miniature previews
 - **Safety guards**: a destination equal to (or inside) the source is refused, existing files are never silently overwritten, skipped items are listed, partial files are removed after an error
 - **Multi-job queue**: run several independent copy jobs in sequence, each with its own source, destinations, and options — with a per-job status badge (idle / running / done / failed)
 - **Conflict detection**: interactive prompts for non-empty destinations and file conflicts, with size and date comparison
-- **Disk explorer**: browse the machine's mounted volumes, auto-refreshed as media is plugged in or unplugged
+- **Disk explorer**: browse the machine's mounted volumes, auto-refreshed as media is plugged in or unplugged; open, show in the file manager, rename, create folders, copy paths and move to Trash from the right-click menu or the keyboard (Enter, F2, Del, Ctrl+C, F5)
 - **Live progress**: per-job progress bar with per-disk transfer speed, phase-aware ETA, and current filename
-- **Window styles** (Breeze, Adwaita, macOS, Windows) with light / dark mode and custom colour themes
+- **Window styles** (Breeze, Adwaita, macOS, Windows) with light / dark mode, custom colour themes and an adjustable interface size
 
 ---
 
