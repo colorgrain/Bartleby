@@ -2,7 +2,9 @@
 //!
 //! Generates a self-contained HTML report with per-file thumbnails and a metadata table.
 //! The output is a single `.html` file with all CSS and images inlined — no external
-//! dependencies. It can be opened in any browser and printed to A4 landscape.
+//! dependencies. It can be opened in any browser and printed to A4 (landscape or
+//! portrait, Settings → Report tweaks; portrait puts one cell per group, with a
+//! line per value). Light or dark colours, from the same setting tab.
 //!
 //! Thumbnail strategy (same as `pdf_report`):
 //! | File type          | Strategy                                                    |
@@ -261,47 +263,81 @@ pub fn write_html(
     let starts: Vec<bool> = columns.iter().enumerate()
         .map(|(i, c)| i > 0 && columns[i - 1].group != c.group).collect();
     let gs = |i: usize| if starts[i] { " class=\"gs\"" } else { "" };
+    let portrait = settings.report_portrait();
+    // Portrait: one cell per group (File, Picture, Sound), a line per value.
+    let mut blocks: Vec<(crate::report_columns::Group, Vec<&crate::report_columns::Column>)> = Vec::new();
+    {
+        let mut i = 0;
+        for (group, n) in &spans {
+            blocks.push((*group, columns[i..i + n].to_vec()));
+            i += n;
+        }
+        let file = crate::report_columns::Group::File;
+        if portrait && has_hash && !blocks.iter().any(|(g, _)| *g == file) {
+            blocks.insert(0, (file, Vec::new()));
+        }
+    }
+
+    // Light / dark palette: CSS variables.
+    let palette = if settings.report_dark() {
+        "--bg:#17191d;--text:#e3e6ea;--strong:#fff;--mid:#9aa1ab;--dim:#7d848e;\
+         --row-even:#202328;--row-odd:#17191d;--dir:#1f2a36;--dir-line:#2c3a4a;--line:#2c3036;\
+         --gs:#3a3f47;--ok:#5bcc73;--fail:#ff6b5a"
+    } else {
+        "--bg:#fff;--text:#222;--strong:#000;--mid:#555;--dim:#888;\
+         --row-even:#f4f4f6;--row-odd:#fff;--dir:#e8f0f6;--dir-line:#c8d8e8;--line:#e0e0e0;\
+         --gs:#d0d4da;--ok:#2a8a3e;--fail:#cc2200"
+    };
+    let page = if portrait { "A4 portrait" } else { "A4 landscape" };
 
     // ── Inline CSS ────────────────────────────────────────────────────────────
     let css = format!(r#"
 *{{box-sizing:border-box;margin:0;padding:0}}
-body{{font-family:Arial,Helvetica,sans-serif;font-size:10px;color:#222;background:#fff}}
+:root{{{palette}}}
+body{{font-family:Arial,Helvetica,sans-serif;font-size:10px;color:var(--text);background:var(--bg);-webkit-print-color-adjust:exact;print-color-adjust:exact}}
 #header{{padding:10px 16px 10px}}
 #header-company-block{{margin-bottom:8px}}
 #header-logo{{margin-bottom:3px}}
 #header-logo img{{max-height:36px;max-width:110px;object-fit:contain;display:block}}
-#header-company{{font-size:13px;font-weight:bold;color:#111;text-transform:uppercase;margin-bottom:1px}}
-#header-contact{{font-size:9px;color:#555}}
+#header-company{{font-size:13px;font-weight:bold;color:var(--strong);text-transform:uppercase;margin-bottom:1px}}
+#header-contact{{font-size:9px;color:var(--mid)}}
 #header-center{{text-align:center;margin-top:6px}}
-#header-center h1{{font-size:16px;font-weight:bold;color:#000;text-transform:uppercase;display:inline-block;border-bottom:2px solid #000;padding-bottom:1px;margin-bottom:4px}}
-#header-center .report-line{{font-size:10px;font-weight:bold;color:#333;margin-top:3px}}
-#header-center .src-line{{font-size:9px;color:#555;margin-top:2px}}
-#header-center .dst-line{{font-size:9px;color:#666;margin-top:1px}}
+#header-center h1{{font-size:16px;font-weight:bold;color:var(--strong);text-transform:uppercase;display:inline-block;border-bottom:2px solid var(--strong);padding-bottom:1px;margin-bottom:4px}}
+#header-center .report-line{{font-size:10px;font-weight:bold;color:var(--text);margin-top:3px}}
+#header-center .src-line{{font-size:9px;color:var(--mid);margin-top:2px}}
+#header-center .dst-line{{font-size:9px;color:var(--mid);margin-top:1px}}
 .rule{{height:2px;background:{a1};margin:0}}
 table{{width:100%;border-collapse:collapse;margin-top:0}}
 th{{background:{a1};color:#fff;padding:4px 5px;text-align:left;font-size:9px;font-weight:bold;white-space:nowrap}}
 tr.groups th{{font-size:8px;letter-spacing:.06em;text-transform:uppercase;text-align:center;padding:3px 5px 1px}}
-td{{padding:3px 5px;vertical-align:middle;border-bottom:1px solid #e0e0e0;font-size:9px}}
-tr.row-even td{{background:#f4f4f6}}
-tr.row-odd  td{{background:#ffffff}}
-tr.dir-row  td{{background:#e8f0f6;border-bottom:1px solid #c8d8e8}}
-td.dir-name{{font-size:10px;font-weight:bold;color:#333;padding-left:8px}}
+td{{padding:3px 5px;vertical-align:middle;border-bottom:1px solid var(--line);font-size:9px}}
+tr.row-even td{{background:var(--row-even)}}
+tr.row-odd  td{{background:var(--row-odd)}}
+tr.dir-row  td{{background:var(--dir);border-bottom:1px solid var(--dir-line)}}
+td.dir-name{{font-size:10px;font-weight:bold;color:var(--text);padding-left:8px}}
 td.thumb{{width:80px;padding:2px;text-align:center;vertical-align:middle}}
 td.thumb img{{max-width:76px;max-height:48px;object-fit:contain;display:block;margin:auto}}
 td.thumb .fallback{{width:60px;height:38px;border-radius:3px;margin:auto}}
 td.status{{width:24px;text-align:center;font-size:11px}}
 td.hash{{font-family:monospace;font-size:7.5px;word-break:break-all;max-width:140px}}
-th.gs{{border-left:1px solid rgba(255,255,255,.6)}} td.gs{{border-left:1px solid #d0d4da}}
-td.status.ok{{color:#2a8a3e}} td.status.fail{{color:#cc2200}}
-#footer{{margin-top:6px;padding:4px 16px;border-top:2px solid {a1};font-size:8px;color:#888;display:flex;justify-content:space-between}}
+th.gs{{border-left:1px solid rgba(255,255,255,.6)}} td.gs{{border-left:1px solid var(--gs)}}
+td.status.ok{{color:var(--ok)}} td.status.fail{{color:var(--fail)}}
+td.block{{vertical-align:top;padding:5px 8px}}
+.kv{{display:flex;gap:6px;line-height:1.45}}
+.kv .k{{color:var(--mid);font-size:8px;min-width:58px;flex-shrink:0;padding-top:1px}}
+.kv .v{{word-break:break-word}}
+.kv.hash .v{{font-family:monospace;font-size:7.5px;word-break:break-all}}
+.fname{{font-weight:bold;font-size:9.5px;word-break:break-all;margin-bottom:2px;color:var(--strong)}}
+#footer{{margin-top:6px;padding:4px 16px;border-top:2px solid {a1};font-size:8px;color:var(--dim);display:flex;justify-content:space-between}}
 @media print{{
-  @page{{size:A4 landscape;margin:10mm}}
+  @page{{size:{page};margin:10mm}}
+  html,body{{background:var(--bg)}}
   body{{font-size:8px}}
   #header{{padding:4px 8px}}
   td,th{{padding:2px 4px}}
   td.thumb img{{max-width:60px;max-height:36px}}
 }}
-"#, a1 = a1);
+"#, a1 = a1, palette = palette, page = page);
 
     // ── HTML head ─────────────────────────────────────────────────────────────
     write!(out, "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n")?;
@@ -376,8 +412,16 @@ td.status.ok{{color:#2a8a3e}} td.status.fail{{color:#cc2200}}
 
     // ── Table ─────────────────────────────────────────────────────────────────
     write!(out, "<table>\n<thead>\n")?;
+    if portrait {
+        write!(out, "<tr>\n<th>Preview</th>\n")?;
+        if has_verify { write!(out, "<th>✓</th>\n")?; }
+        for (i, (group, _)) in blocks.iter().enumerate() {
+            write!(out, "<th{}>{}</th>\n", if i > 0 { " class=\"gs\"" } else { "" }, group.name())?;
+        }
+        write!(out, "</tr>\n")?;
+    }
     // Group row — only when there is more than the file columns.
-    if spans.iter().any(|(g, _)| !g.title().is_empty()) {
+    if !portrait && spans.iter().any(|(g, _)| !g.title().is_empty()) {
         let lead = 1 + usize::from(has_verify);
         write!(out, "<tr class=\"groups\"><th colspan=\"{}\"></th>", lead)?;
         for (i, (group, n)) in spans.iter().enumerate() {
@@ -387,16 +431,21 @@ td.status.ok{{color:#2a8a3e}} td.status.fail{{color:#cc2200}}
         if has_hash { write!(out, "<th class=\"gs\"></th>")?; }
         write!(out, "</tr>\n")?;
     }
-    write!(out, "<tr>\n<th>Preview</th>\n")?;
-    if has_verify { write!(out, "<th>✓</th>\n")?; }
-    for (i, c) in columns.iter().enumerate() {
-        write!(out, "<th{}>{}</th>\n", gs(i), c.label)?;
+    if !portrait {
+        write!(out, "<tr>\n<th>Preview</th>\n")?;
+        if has_verify { write!(out, "<th>✓</th>\n")?; }
+        for (i, c) in columns.iter().enumerate() {
+            write!(out, "<th{}>{}</th>\n", gs(i), c.label)?;
+        }
+        if has_hash { write!(out, "<th class=\"gs\">{}</th>\n", hash_col)?; }
+        write!(out, "</tr>")?;
     }
-    if has_hash { write!(out, "<th class=\"gs\">{}</th>\n", hash_col)?; }
-    write!(out, "</tr></thead>\n<tbody>\n")?;
+    write!(out, "</thead>\n<tbody>\n")?;
 
     // Columns after the thumbnail (used for directory row colspan).
-    let col_count = (columns.len() + usize::from(has_verify) + usize::from(has_hash)).max(1);
+    let col_count = if portrait { blocks.len() + usize::from(has_verify) } else {
+        columns.len() + usize::from(has_verify) + usize::from(has_hash)
+    }.max(1);
 
     // Folder SVG — same path as the app's ico-folder symbol.
     let folder_svg = format!(
@@ -461,11 +510,32 @@ td.status.ok{{color:#2a8a3e}} td.status.fail{{color:#cc2200}}
             }
         }
 
-        for (i, c) in columns.iter().enumerate() {
-            write!(out, "<td{}>{}</td>\n", gs(i), he((c.value)(meta)))?;
-        }
-        if has_hash {
-            write!(out, "<td class=\"hash gs\">{}</td>\n", he(hash))?;
+        if portrait {
+            for (i, (group, cols)) in blocks.iter().enumerate() {
+                write!(out, "<td class=\"block{}\">", if i > 0 { " gs" } else { "" })?;
+                for c in cols {
+                    let v = (c.value)(meta);
+                    if v.is_empty() { continue; }
+                    if c.csv_label == "Name" {
+                        write!(out, "<div class=\"fname\">{}</div>", he(v))?;
+                    } else {
+                        write!(out, "<div class=\"kv\"><span class=\"k\">{}</span><span class=\"v\">{}</span></div>",
+                            c.label, he(v))?;
+                    }
+                }
+                if *group == crate::report_columns::Group::File && has_hash && !hash.is_empty() {
+                    write!(out, "<div class=\"kv hash\"><span class=\"k\">{}</span><span class=\"v\">{}</span></div>",
+                        hash_col, he(hash))?;
+                }
+                write!(out, "</td>\n")?;
+            }
+        } else {
+            for (i, c) in columns.iter().enumerate() {
+                write!(out, "<td{}>{}</td>\n", gs(i), he((c.value)(meta)))?;
+            }
+            if has_hash {
+                write!(out, "<td class=\"hash gs\">{}</td>\n", he(hash))?;
+            }
         }
 
         write!(out, "</tr>\n")?;

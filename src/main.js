@@ -362,6 +362,8 @@ function setPreviewState(dirty) {
 function refreshAppearanceTab() {
     if (!currentSettings) return;
     document.getElementById('ap-skin').value = currentSettings.skin;
+    document.getElementById('ap-scale').value = String(Number(currentSettings.ui_scale) || 1);
+    if (!document.getElementById('ap-scale').value) document.getElementById('ap-scale').value = '1';
     buildThemeOptions();
     var sel = document.getElementById('ap-theme');
     sel.value = currentSettings.theme || 'default';
@@ -387,6 +389,11 @@ async function showChosenAppearance() {
 document.getElementById('ap-skin').addEventListener('change', async function(e) {
     currentSettings.skin = e.target.value;
     await reapplyAppearance();   // keeps an unsaved colour preview
+});
+
+document.getElementById('ap-scale').addEventListener('change', async function(e) {
+    currentSettings.ui_scale = Number(e.target.value) || 1;
+    await reapplyAppearance();
 });
 
 document.getElementById('ap-theme').addEventListener('change', function(e) {
@@ -473,6 +480,7 @@ var settingsBefore = null;   // content of every tab when the settings were open
 function readAppearance() {
     return JSON.parse(JSON.stringify({
         skin: currentSettings.skin, theme: currentSettings.theme, custom_themes: customThemes(),
+        ui_scale: Number(currentSettings.ui_scale) || 1,
     }));
 }
 
@@ -726,6 +734,9 @@ function showReportFields(f) {
     if (logoEl) logoEl.value = f.logo_path || '';
     var a1 = document.getElementById('s-accent1');
     if (a1) a1.value = f.accent_color_1 || '#1F9EDE';
+    setRadio('report-layout', f.report_layout === 'portrait' ? 'portrait' : 'landscape');
+    document.getElementById('report-dark').checked = f.report_theme === 'dark';
+    drawReportMocks();
     setColumnToggles(document.getElementById('s-columns'), f);
     var chkOpenEl = document.getElementById('chk-open');
     if (chkOpenEl) chkOpenEl.checked = f.open_dest || false;
@@ -741,12 +752,73 @@ function readReportFields() {
         phone:          document.getElementById('s-phone').value,
         logo_path:      document.getElementById('s-logo').value,
         accent_color_1: document.getElementById('s-accent1').value.toUpperCase(),
+        report_layout:  getRadio('report-layout') || 'landscape',
+        report_theme:   document.getElementById('report-dark').checked ? 'dark' : 'light',
         open_dest:      document.getElementById('chk-open').checked,
     }, readColumnToggles(document.getElementById('s-columns')));
 }
 
-function reportFieldsChanged(e) { reportHistory.record(typingKey(e)); }
+function reportFieldsChanged(e) { drawReportMocks(); reportHistory.record(typingKey(e)); }
 
+function setRadio(name, value) {
+    document.querySelectorAll('input[name="' + name + '"]').forEach(function(r) {
+        r.checked = r.value === value;
+    });
+}
+function getRadio(name) {
+    var r = document.querySelector('input[name="' + name + '"]:checked');
+    return r ? r.value : '';
+}
+
+// Miniature report pages of the two layouts, drawn with the light / dark
+// switch and the accent colour selected now.
+function drawReportMocks() {
+    var dark = document.getElementById('report-dark').checked;
+    var theme = dark ? 'dark' : 'light';
+    var accentEl = document.getElementById('s-accent1');
+    var accent = accentEl ? accentEl.value : '#1F9EDE';
+    document.querySelectorAll('.look-thumb').forEach(function(el) {
+        el.innerHTML = reportMockHtml(el.dataset.value, theme, accent);
+    });
+    // (Not :has(input:checked): older WebKitGTK builds lack it.)
+    document.querySelectorAll('.look-choice').forEach(function(c) {
+        c.classList.toggle('checked', c.querySelector('input').checked);
+    });
+    document.querySelectorAll('.look-theme-name').forEach(function(n) {
+        n.classList.toggle('on', n.dataset.theme === theme);
+    });
+}
+
+function reportMockHtml(layout, theme, accent) {
+    var h = '<span class="mock-page mock-' + layout + ' mock-' + theme + '">';
+    h += '<span class="mock-title"></span><span class="mock-sub"></span>';
+    h += '<span class="mock-band" style="background:' + accent + '"></span>';
+    for (var r = 0; r < 4; r++) {
+        h += '<span class="mock-row' + (r % 2 ? '' : ' alt') + '"><span class="mock-thumb"></span>';
+        if (layout === 'portrait') {
+            for (var c = 0; c < 3; c++) {
+                h += '<span class="mock-cell">';
+                for (var k = 0; k < (c === 1 ? 4 : 3); k++) h += '<span class="mock-line"></span>';
+                h += '</span>';
+            }
+        } else {
+            for (var v = 0; v < 9; v++) h += '<span class="mock-val"></span>';
+        }
+        h += '</span>';
+    }
+    return h + '</span>';
+}
+
+// A click on "Light" or "Dark" next to the switch selects that theme.
+document.querySelectorAll('.look-theme-name').forEach(function(n) {
+    n.addEventListener('click', function() {
+        var box = document.getElementById('report-dark');
+        var dark = n.dataset.theme === 'dark';
+        if (box.checked === dark) return;
+        box.checked = dark;
+        box.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+});
 document.getElementById('stab-report').addEventListener('input',  reportFieldsChanged);
 document.getElementById('stab-report').addEventListener('change', reportFieldsChanged);
 
@@ -800,7 +872,7 @@ function makeHistory(snapshot, restore) {
 // The text or colour input an event comes from, null for any other control.
 function typingKey(e) {
     var el = e && e.target;
-    return el && el.tagName === 'INPUT' && el.type !== 'checkbox' ? el : null;
+    return el && el.tagName === 'INPUT' && el.type !== 'checkbox' && el.type !== 'radio' ? el : null;
 }
 
 var reportHistory    = makeHistory(readReportFields,    showReportFields);
@@ -2562,7 +2634,9 @@ function volumeIcon(mediaType) {
     }
 }
 
-function buildTreeNode(path, name, isVolume, mediaType, isDir) {
+// `parent` is the folder holding this entry: { path, childrenEl, chevron }
+// (null for a volume). Renaming or deleting an entry reloads its parent.
+function buildTreeNode(path, name, isVolume, mediaType, isDir, parent) {
     var node = document.createElement('div');
     node.className = 'tree-node';
 
@@ -2591,31 +2665,52 @@ function buildTreeNode(path, name, isVolume, mediaType, isDir) {
     node.appendChild(row);
     node.appendChild(children);
 
-    // Files are leaf nodes: not expandable, no folder-action context menu.
+    var entry = {
+        path: path, name: name, node: node, row: row, labelEl: labelEl,
+        childrenEl: children, chevron: chevron,
+        isDir: isDir, isVolume: isVolume, parent: parent,
+        loaded: false,
+    };
+    row._entry = entry;
+
     if (isDir) {
-        var loaded = false;
-        var toggle = function() {
-            if (node.classList.contains('expanded')) {
-                node.classList.remove('expanded');
-                return;
-            }
-            node.classList.add('expanded');
-            if (!loaded) {
-                loaded = true;
-                loadChildren(path, children, chevron);
-            }
-        };
-        chevron.addEventListener('click', function(e) { e.stopPropagation(); toggle(); });
-        row.addEventListener('click', function() { toggle(); });
-        row.addEventListener('contextmenu', function(e) {
-            e.preventDefault();
-            showExplorerCtxMenu(e.clientX, e.clientY, {
-                path: path, node: node, childrenEl: children, chevron: chevron
-            });
-        });
+        chevron.addEventListener('click', function(e) { e.stopPropagation(); toggleTreeEntry(entry); });
+    } else {
+        row.addEventListener('dblclick', function() { explorerOpen(entry); });
     }
+    // Single click selects; on a folder it also expands or collapses it, as
+    // before (the explorer is mostly used to pick folders).
+    row.addEventListener('click', function() {
+        selectTreeEntry(entry);
+        if (isDir) toggleTreeEntry(entry);
+    });
+    row.addEventListener('contextmenu', function(e) {
+        e.preventDefault();
+        selectTreeEntry(entry);
+        showExplorerCtxMenu(e.clientX, e.clientY, entry);
+    });
 
     return node;
+}
+
+function toggleTreeEntry(entry) {
+    if (entry.node.classList.contains('expanded')) {
+        entry.node.classList.remove('expanded');
+        return;
+    }
+    entry.node.classList.add('expanded');
+    if (!entry.loaded) {
+        entry.loaded = true;
+        loadChildren(entry.path, entry.childrenEl, entry.chevron);
+    }
+}
+
+// Selected explorer entry: target of F2, Delete, Enter, Ctrl+C.
+var selectedTreeEntry = null;
+function selectTreeEntry(entry) {
+    if (selectedTreeEntry && selectedTreeEntry.row) selectedTreeEntry.row.classList.remove('selected');
+    selectedTreeEntry = entry;
+    if (entry) entry.row.classList.add('selected');
 }
 
 async function loadChildren(path, childrenEl, chevron) {
@@ -2633,20 +2728,56 @@ async function loadChildren(path, childrenEl, chevron) {
         childrenEl.innerHTML = '<div class="tree-empty-msg">empty</div>';
         return;
     }
+    var parent = { path: path, childrenEl: childrenEl, chevron: chevron };
     subs.forEach(function(s) {
-        childrenEl.appendChild(buildTreeNode(s.path, s.name, false, '', s.is_dir));
+        childrenEl.appendChild(buildTreeNode(s.path, s.name, false, '', s.is_dir, parent));
     });
+}
+
+// Reloads a folder's content, keeping its expanded sub-folders open.
+async function reloadTreeFolder(folder) {
+    if (!folder) { loadVolumes(); return; }
+    var open = Array.from(folder.childrenEl.querySelectorAll('.tree-node.expanded > .tree-row'))
+        .map(function(r) { return r.dataset.path; });
+    var selected = selectedTreeEntry && selectedTreeEntry.path;
+    if ('loaded' in folder) folder.loaded = true;
+    await loadChildren(folder.path, folder.childrenEl, folder.chevron);
+    // Expand again, outermost first (children are loaded by each toggle).
+    for (var i = 0; i < open.length; i++) {
+        var row = treeRowFor(folder.childrenEl, open[i]);
+        if (row && !row._entry.node.classList.contains('expanded')) {
+            row._entry.node.classList.add('expanded');
+            row._entry.loaded = true;
+            await loadChildren(row._entry.path, row._entry.childrenEl, row._entry.chevron);
+        }
+    }
+    var sel = selected && treeRowFor(folder.childrenEl, selected);
+    if (sel) selectTreeEntry(sel._entry);
+}
+
+function treeRowFor(container, path) {
+    return Array.from(container.querySelectorAll('.tree-row'))
+        .find(function(r) { return r.dataset.path === path; }) || null;
 }
 
 // ── Explorer context menu ─────────────────────────────────────────────────────
 var explorerCtxTarget = null;
 
-function showExplorerCtxMenu(x, y, target) {
+function showExplorerCtxMenu(x, y, entry) {
     var menu = document.getElementById('explorer-ctx-menu');
-    explorerCtxTarget = target;
+    explorerCtxTarget = entry;
     var hasJob = !!selectedJobCard;
-    menu.querySelector('[data-act="set-source"]').disabled = !hasJob;
-    menu.querySelector('[data-act="add-dest"]').disabled   = !hasJob;
+    // Folder-only actions are hidden on files.
+    menu.querySelectorAll('[data-for="dir"]').forEach(function(el) {
+        el.classList.toggle('hidden', !entry.isDir);
+    });
+    menu.querySelector('[data-act="set-source"]').disabled = !hasJob || copyInProgress;
+    menu.querySelector('[data-act="add-dest"]').disabled   = !hasJob || copyInProgress;
+    // Volumes cannot be renamed or deleted; nothing is renamed or deleted
+    // while a copy runs (the engine may be reading or writing it).
+    var fixed = entry.isVolume || copyInProgress;
+    menu.querySelector('[data-act="rename"]').disabled = fixed;
+    menu.querySelector('[data-act="trash"]').disabled  = fixed;
     menu.classList.remove('hidden');
     menu.style.left = x + 'px';
     menu.style.top  = y + 'px';
@@ -2672,6 +2803,35 @@ document.addEventListener('contextmenu', function(e) {
 });
 document.addEventListener('keydown', function(e) {
     if (e.key === 'Escape') hideExplorerCtxMenu();
+});
+
+// Keyboard, when the explorer has the focus (click on an entry).
+document.getElementById('explorer-tree').addEventListener('keydown', function(e) {
+    var entry = selectedTreeEntry;
+    if (!entry || e.target.tagName === 'INPUT') return;
+    var act = null;
+    if (e.key === 'F2') act = 'rename';
+    else if (e.key === 'Delete') act = 'trash';
+    else if (e.key === 'Enter') act = 'open';
+    else if (e.key === 'F5') act = 'refresh';
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') act = 'copy-path';
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        var rows = Array.from(document.querySelectorAll('#explorer-tree .tree-row'))
+            .filter(function(r) { return r.offsetParent !== null; });
+        var i = rows.indexOf(entry.row) + (e.key === 'ArrowDown' ? 1 : -1);
+        if (rows[i]) { selectTreeEntry(rows[i]._entry); rows[i].scrollIntoView({ block: 'nearest' }); }
+        e.preventDefault();
+        return;
+    } else if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && entry.isDir) {
+        var expanded = entry.node.classList.contains('expanded');
+        if ((e.key === 'ArrowRight') !== expanded) toggleTreeEntry(entry);
+        e.preventDefault();
+        return;
+    }
+    if (!act) return;
+    e.preventDefault();
+    if (act === 'refresh' && !entry.isDir) { reloadTreeFolder(entry.parent); return; }
+    runExplorerAction(act, entry);
 });
 
 function ctxSetSource(path) {
@@ -2723,7 +2883,7 @@ function ctxNewFolder(target) {
         if (!name) { row.remove(); return; }
         done = true;
         invoke('create_folder', { path: joinPath(target.path, name) }).then(function() {
-            loadChildren(target.path, childrenEl, target.chevron);
+            reloadTreeFolder(target);
         }).catch(function(err) {
             done = false;
             alert('Could not create folder: ' + err);
@@ -2737,15 +2897,137 @@ function ctxNewFolder(target) {
     input.addEventListener('blur', function() { setTimeout(commit, 0); });
 }
 
+function explorerOpen(entry) {
+    invoke('open_path', { path: entry.path }).catch(function(err) {
+        showChoice('Cannot open', String(err), [{ label: 'OK', value: true, kind: 'suggested' }]);
+    });
+}
+
+function explorerReveal(entry) {
+    invoke('reveal_path', { path: entry.path }).catch(function(err) {
+        showChoice('Cannot show in file manager', String(err), [{ label: 'OK', value: true, kind: 'suggested' }]);
+    });
+}
+
+// Copies text to the clipboard (falls back to execCommand where the
+// Clipboard API is not allowed).
+function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        return navigator.clipboard.writeText(text).catch(function() { copyTextFallback(text); });
+    }
+    copyTextFallback(text);
+    return Promise.resolve();
+}
+function copyTextFallback(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } catch(e) {}
+    ta.remove();
+}
+
+// Inline rename: the label becomes a text field. Enter renames, Escape or
+// leaving the field without a change cancels.
+function explorerRename(entry) {
+    if (entry.isVolume || copyInProgress) return;
+    if (entry.row.querySelector('.tree-rename-input')) return;
+    var input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'tree-rename-input';
+    input.value = entry.name;
+    input.spellcheck = false;
+    entry.labelEl.classList.add('hidden');
+    entry.row.appendChild(input);
+    input.focus();
+    // Select the name without its extension, as file managers do.
+    var dot = entry.isDir ? -1 : entry.name.lastIndexOf('.');
+    input.setSelectionRange(0, dot > 0 ? dot : entry.name.length);
+
+    var done = false;
+    function finish() {
+        done = true;
+        input.remove();
+        entry.labelEl.classList.remove('hidden');
+        document.getElementById('explorer-tree').focus();
+    }
+    function commit() {
+        if (done) return;
+        var name = input.value.trim();
+        if (!name || name === entry.name) { finish(); return; }
+        done = true;
+        invoke('rename_path', { path: entry.path, newName: name }).then(function(newPath) {
+            input.remove();
+            entry.labelEl.classList.remove('hidden');
+            if (selectedTreeEntry === entry) selectedTreeEntry = { path: newPath };
+            return reloadTreeFolder(entry.parent).then(function() {
+                document.getElementById('explorer-tree').focus();
+            });
+        }).catch(function(err) {
+            done = false;
+            showChoice('Cannot rename', String(err), [{ label: 'OK', value: true, kind: 'suggested' }])
+                .then(function() { input.focus(); });
+        });
+    }
+    input.addEventListener('keydown', function(e) {
+        e.stopPropagation();
+        if (e.key === 'Enter')       { e.preventDefault(); commit(); }
+        else if (e.key === 'Escape') { e.preventDefault(); finish(); }
+    });
+    input.addEventListener('click',    function(e) { e.stopPropagation(); });
+    input.addEventListener('dblclick', function(e) { e.stopPropagation(); });
+    input.addEventListener('blur', function() {
+        // An error dialog takes the focus: keep the field.
+        setTimeout(function() {
+            if (!done && document.getElementById('confirm-overlay').classList.contains('hidden')) commit();
+        }, 0);
+    });
+}
+
+async function explorerTrash(entry) {
+    if (entry.isVolume || copyInProgress) return;
+    var what = entry.isDir ? 'the folder “' + entry.name + '” and everything in it'
+                           : '“' + entry.name + '”';
+    var ok = await confirmDialog('Move to Trash',
+        'Move ' + what + ' to the Trash?\n\n' + entry.path +
+        '\n\nIt can be restored from the system Trash.',
+        'Move to Trash', 'Cancel', true);
+    if (!ok) return;
+    try {
+        await invoke('trash_paths', { paths: [entry.path] });
+    } catch(err) {
+        showChoice('Cannot move to Trash', String(err), [{ label: 'OK', value: true, kind: 'suggested' }]);
+        return;
+    }
+    if (selectedTreeEntry === entry) selectedTreeEntry = null;
+    await reloadTreeFolder(entry.parent);
+}
+
+function runExplorerAction(act, entry) {
+    if      (act === 'open')       explorerOpen(entry);
+    else if (act === 'reveal')     explorerReveal(entry);
+    else if (act === 'set-source') ctxSetSource(entry.path);
+    else if (act === 'add-dest')   ctxAddDest(entry.path);
+    else if (act === 'new-folder') {
+        // Show the folder's content around the new name.
+        if (entry.loaded) { ctxNewFolder(entry); return; }
+        entry.loaded = true;
+        loadChildren(entry.path, entry.childrenEl, entry.chevron).then(function() { ctxNewFolder(entry); });
+    }
+    else if (act === 'rename')     explorerRename(entry);
+    else if (act === 'copy-path')  copyText(entry.path);
+    else if (act === 'refresh')    reloadTreeFolder(entry.isDir ? entry : entry.parent);
+    else if (act === 'trash')      explorerTrash(entry);
+}
+
 document.querySelectorAll('#explorer-ctx-menu .ctx-item').forEach(function(item) {
     item.addEventListener('click', function() {
-        if (item.disabled || !explorerCtxTarget) { hideExplorerCtxMenu(); return; }
-        var t = explorerCtxTarget;
-        var act = item.dataset.act;
-        if      (act === 'set-source') ctxSetSource(t.path);
-        else if (act === 'add-dest')   ctxAddDest(t.path);
-        else if (act === 'new-folder') ctxNewFolder(t);
+        var entry = explorerCtxTarget;
         hideExplorerCtxMenu();
+        if (item.disabled || !entry) return;
+        runExplorerAction(item.dataset.act, entry);
     });
 });
 

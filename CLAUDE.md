@@ -121,6 +121,10 @@ Output is validated with the reference tool (`pip install ascmhl`): `ascmhl-debu
 
 ffmpeg (video thumbnails, audio waveforms) and mediainfo (metadata) are bundled as Tauri `externalBin` (`bartleby-ffmpeg`, `bartleby-mediainfo`). `sidecar.rs` looks next to the executable first, then falls back to `ffmpeg` / `mediainfo` on PATH (on macOS, Homebrew dirs are added to PATH). The binaries are downloaded from the `sidecars-ffmpeg-9.0.2-mediainfo-26.10` GitHub release: FFmpeg 9.0.2 (martin-riedl.de builds for Linux/macOS, gyan.dev full build for Windows) and MediaInfo CLI 26.10 (MediaArea; Linux = the `Lambda` build, glibc ≥ 2.25). The Linux ffmpeg needs glibc ≥ 2.35, i.e. the same Ubuntu 22.04 baseline as the CI build. Thumbnail extraction goes through `sidecar::extract_video_thumbnail`, which retries with BT.709 colour tags (FFmpeg 9 rejects the invalid tags of ARRI MXF) and without the 1 s seek (clips shorter than 1 s).
 
+### Explorer (side panel)
+
+Lazy tree of volumes (`list_volumes`, `list_dir`). A click selects an entry (and expands a folder); the context menu and keys act on it: Open (`open_path`, Enter), Show in file manager (`reveal_path`: FileManager1 D-Bus on Linux, `open -R`, `explorer /select`), set as source / destination, New folder, Rename (`rename_path`, F2, inline, never overwrites), Copy path (Ctrl+C), Refresh (F5), Move to Trash (`trash_paths`, Del, `trash` crate, with confirmation). Rename and trash refuse volumes and run only when no copy or verification is running (`ensure_idle`).
+
 ### Settings (`settings.rs`)
 
 `Settings` struct is `Serialize + Deserialize + Clone`. Persisted at:
@@ -138,12 +142,16 @@ The settings window closes only with Save or Cancel (one footer for every tab; a
 
 The `col_*` settings are the **defaults**. A job with its own set keeps it in `card.dataset.columns` and sends it as `report_columns` to `start_copy`, which applies it with `Settings::with_columns`; a job without one follows the defaults. To add a column: `FileMeta` field, `col_*` setting + default, one line in `report_columns::COLUMNS`, one entry in `REPORT_COLUMNS` (`main.js`). PDF and HTML leave out columns empty in the whole report; the CSV keeps all enabled ones. `col_md5` is the checksum column, whatever the algorithm.
 
+`report_layout` (`landscape` | `portrait`) and `report_theme` (`light` | `dark`) apply to PDF and HTML, chosen in Report tweaks: a Light / Dark switch above the two layout cards, whose miniature previews follow the switch (`drawReportMocks` in `main.js`). In `pdf_report.rs`, `Look` holds the page size and palette (no global page constants); landscape is laid out by `Table`, portrait by `Stack` (one column per group, a line per value, the checksum as the last line of File, rows as tall as their longest cell).
+
 ### Window chrome & appearance (`src/appearance.js`)
 
 Both windows are **undecorated and transparent** (`decorations: false`, `transparent: true` in `tauri.conf.json` and the verifier's `WebviewWindowBuilder`). The OS draws nothing: `appearance.js` turns `#titlebar` into a `data-tauri-drag-region`, adds minimise/maximise/close buttons and invisible resize edges (`startResizeDragging`), and `#app-shell` draws the rounded frame (square when maximised). macOS transparency needs `macOSPrivateApi: true` + the tauri `macos-private-api` feature. Window permissions (`allow-start-dragging`, `allow-minimize`, `allow-hide`…) are listed in both capability files.
 
 - **Window style** (`settings.skin`): `adwaita` | `breeze` | `macos` | `windows` (default on Linux: Breeze under KDE, libadwaita otherwise). Sets `body[data-os]` (button layout, corner radius — CSS at the end of `style.css`) and loads `themes/{skin}.css` (palette). Old values (`linux`, `mint-y-aqua`, `windows11`) are migrated by `settings::migrate_skin` and `normalizeSkin()` in JS.
 - **Colour theme** (`settings.theme`): `default` (follow OS) | `light` | `dark` | `custom:<name>`. Custom themes (`settings.custom_themes`) store background / foreground (panels, cards) / text / accent; `derivePalette()` computes every other CSS token and sets them inline on `<body>`. On Linux, `prefers-color-scheme` is unreliable inside WebKitGTK, so "follow OS" uses the `is_system_dark_mode` Rust command (gsettings / `GTK_THEME`).
+- **Control sizes**: title bar, icon buttons, tree rows, menus are sized in the "Control sizes" block at the end of `style.css` (56 px title bar, 24 px title-bar icons, 34 px icon buttons), tuned against FilmScope.
+- **Interface size** (`settings.ui_scale`, 0.9–1.35): webview zoom (`setZoom`, permission `core:webview:allow-set-webview-zoom` in both capability files), applied by `appearance.js` in both windows.
 - `set_window_theme` only calls `win.set_theme()` (native dialogs, WebView colour scheme) — there is no native title bar to style any more.
 - The main window broadcasts `appearance-changed` after saving; the verifier re-reads settings on it and on `verifier-shown`.
 - Main window close button → `window.close()` → Rust `CloseRequested` → `app-close-requested` JS guard (warns during a copy). Verifier close button → `hide()` (the window is created once at startup and reused).

@@ -170,6 +170,13 @@ pub struct Settings {
     /// Must be a valid 6-digit hex colour with leading "#".
     pub accent_color_1: String,
 
+    /// Page layout of the PDF and HTML reports: `"landscape"` (one column per
+    /// value) or `"portrait"` (one column per group, a line per value).
+    pub report_layout: String,
+
+    /// Colours of the PDF and HTML reports: `"light"` or `"dark"`.
+    pub report_theme: String,
+
     // ── Active report columns ─────────────────────────────────────────────────
     //
     // Each `bool` controls whether the corresponding column is included in the
@@ -299,6 +306,10 @@ pub struct Settings {
     #[serde(default)]
     pub custom_themes: Vec<CustomTheme>,
 
+    /// Size of the whole interface (both windows), as a zoom factor:
+    /// 1.0 = 100 %. Settings → Appearance → Interface size.
+    pub ui_scale: f64,
+
     // ── Folder-structure templates ────────────────────────────────────────────
     //
     // These fields drive the folder-template system: destinations can be built
@@ -375,6 +386,8 @@ impl Default for Settings {
             phone:         String::new(),
             logo_path:     String::new(), // no logo by default — user must opt in via Settings
             accent_color_1: "#1F9EDE".to_string(), // Bartleby blue — column headers + rules
+            report_layout:  "landscape".to_string(),
+            report_theme:   "light".to_string(),
 
             // All metadata columns enabled — show everything by default.
             col_name:        true,
@@ -408,6 +421,7 @@ impl Default for Settings {
             // Default window style: the style of the OS the app runs on.
             skin: default_skin().to_string(),
             custom_themes: Vec::new(),
+            ui_scale: 1.0,
 
             // Folder-structure templates — empty/neutral defaults; opt-in feature.
             folder_var_date_format: "%Y-%m-%d".to_string(),
@@ -567,6 +581,12 @@ impl Settings {
         }
         serde_json::from_value(json).unwrap_or(self)
     }
+
+    /// Portrait reports: one column per group, a line per value.
+    pub fn report_portrait(&self) -> bool { self.report_layout == "portrait" }
+
+    /// Dark reports.
+    pub fn report_dark(&self) -> bool { self.report_theme == "dark" }
 
     /// Folder holding settings.json and bartleby.log.
     pub fn config_dir() -> std::path::PathBuf {

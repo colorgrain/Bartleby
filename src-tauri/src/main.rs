@@ -369,6 +369,10 @@ fn main() {
             list_volumes,
             list_dir,
             create_folder,
+            rename_path,
+            trash_paths,
+            open_path,
+            reveal_path,
             dest_path_status,
             set_window_theme,
             open_verifier_window,
@@ -1840,6 +1844,113 @@ fn list_dir(path: String) -> Result<Vec<DirItem>, String> {
 #[tauri::command]
 fn create_folder(path: String) -> Result<(), String> {
     std::fs::create_dir(&path).map_err(|e| e.to_string())
+}
+
+/// Refuses changes to files while a copy or a verification runs: the explorer
+/// could rename or delete a file the engine is reading or writing.
+fn ensure_idle(state: &AppState) -> Result<(), String> {
+    if state.copy_running.load(Ordering::SeqCst) || state.verify_running.load(Ordering::SeqCst) {
+        return Err("Not while a copy or a verification is running.".into());
+    }
+    Ok(())
+}
+
+/// `path` must be a file or folder inside a volume, never a volume itself.
+fn check_not_root(path: &std::path::Path) -> Result<(), String> {
+    match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => {}
+        _ => return Err("A volume cannot be renamed or deleted.".into()),
+    }
+    if list_volumes().iter().any(|v| std::path::Path::new(&v.path) == path) {
+        return Err("A volume cannot be renamed or deleted.".into());
+    }
+    Ok(())
+}
+
+/// Validates a new file name: not empty, no path separator, not `.` / `..`.
+fn check_file_name(name: &str) -> Result<(), String> {
+    let bad = name.trim().is_empty() || name == "." || name == ".."
+        || name.contains('/') || (cfg!(windows) && name.contains(['\\', ':', '*', '?', '"', '<', '>', '|']))
+        || name.contains('\0');
+    if bad { Err(format!("\"{}\" is not a valid name.", name)) } else { Ok(()) }
+}
+
+/// Renames the file or folder `path` to `new_name`, in the same folder.
+/// Returns the new path. Never replaces an existing entry.
+#[tauri::command]
+fn rename_path(state: State<AppState>, path: String, new_name: String) -> Result<String, String> {
+    ensure_idle(&state)?;
+    let from = std::path::PathBuf::from(&path);
+    check_not_root(&from)?;
+    check_file_name(&new_name)?;
+    let to = from.parent().ok_or("No parent folder")?.join(&new_name);
+    if to == from { return Ok(path); }
+    // A different case only is the same file on case-insensitive volumes.
+    let same_file = to.to_string_lossy().to_lowercase() == from.to_string_lossy().to_lowercase();
+    if !same_file && std::fs::symlink_metadata(&to).is_ok() {
+        return Err(format!("\"{}\" already exists.", new_name));
+    }
+    std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
+    log::info!("explorer: renamed {} → {}", from.display(), to.display());
+    Ok(to.to_string_lossy().into_owned())
+}
+
+/// Moves files or folders to the system trash (restorable).
+#[tauri::command]
+fn trash_paths(state: State<AppState>, paths: Vec<String>) -> Result<(), String> {
+    ensure_idle(&state)?;
+    for p in &paths { check_not_root(std::path::Path::new(p))?; }
+    trash::delete_all(&paths).map_err(|e| e.to_string())?;
+    log::info!("explorer: moved to trash: {}", paths.join(", "));
+    Ok(())
+}
+
+/// Opens a file with its default application, or a folder in the file manager.
+#[tauri::command]
+fn open_path(path: String) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    let mut cmd = std::process::Command::new("xdg-open");
+    #[cfg(target_os = "macos")]
+    let mut cmd = std::process::Command::new("open");
+    #[cfg(target_os = "windows")]
+    let mut cmd = { let mut c = std::process::Command::new("cmd"); c.args(["/C", "start", ""]); c };
+    cmd.arg(&path).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Shows `path` selected in the system file manager.
+#[tauri::command]
+fn reveal_path(path: String) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    return std::process::Command::new("open").args(["-R", &path]).spawn().map(|_| ()).map_err(|e| e.to_string());
+    #[cfg(target_os = "windows")]
+    return std::process::Command::new("explorer").arg(format!("/select,{}", path))
+        .spawn().map(|_| ()).map_err(|e| e.to_string());
+    #[cfg(target_os = "linux")]
+    {
+        // freedesktop FileManager1 (Nautilus, Dolphin, Nemo, Thunar…), else
+        // the parent folder.
+        let uri = url_from_path(&path);
+        let shown = std::process::Command::new("dbus-send")
+            .args(["--session", "--print-reply", "--dest=org.freedesktop.FileManager1",
+                   "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems",
+                   &format!("array:string:{}", uri), "string:"])
+            .output().map(|o| o.status.success()).unwrap_or(false);
+        if shown { return Ok(()); }
+        let parent = std::path::Path::new(&path).parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        std::process::Command::new("xdg-open").arg(parent).spawn().map(|_| ()).map_err(|e| e.to_string())
+    }
+}
+
+/// `file://` URI of an absolute path, percent-encoding all but unreserved
+/// characters and `/`.
+#[cfg(target_os = "linux")]
+fn url_from_path(path: &str) -> String {
+    let mut out = String::from("file://");
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) { out.push(b as char); }
+        else { out.push_str(&format!("%{:02X}", b)); }
+    }
+    out
 }
 
 /// Resolves the status of each resolved destination path for the preview tab.

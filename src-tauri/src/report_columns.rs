@@ -25,6 +25,18 @@ impl Group {
     }
 }
 
+impl Group {
+    /// Title of the group's column in portrait reports, where the file
+    /// columns have one too.
+    pub fn name(self) -> &'static str {
+        match self {
+            Group::File    => "File",
+            Group::Picture => "Picture",
+            Group::Sound   => "Sound",
+        }
+    }
+}
+
 pub struct Column {
     pub group:     Group,
     /// Header in the PDF and HTML reports, under the group title.

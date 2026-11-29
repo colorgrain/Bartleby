@@ -176,6 +176,11 @@ tauri-plugin-notification  = "2"
 # - macOS: Unix socket; Windows: named mutex
 tauri-plugin-single-instance = "2"
 
+# trash: "Move to Trash" in the explorer's context menu — the system trash
+# (freedesktop Trash on Linux, Finder on macOS, Recycle Bin on Windows), so a
+# file deleted by mistake can be restored.
+trash = "5"
+
 # ── dirs: platform-appropriate config directory ───────────────────────────────
 #
 # The `dirs` crate provides functions that return the correct path for storing

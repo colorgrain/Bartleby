@@ -1,7 +1,13 @@
 //! # Module `pdf_report`
 //!
-//! Generates an A4 landscape PDF report with per-file thumbnails and a
-//! structured metadata table. Uses the `printpdf 0.7` crate for PDF construction.
+//! Generates an A4 PDF report with per-file thumbnails and a structured
+//! metadata table. Uses the `printpdf 0.7` crate for PDF construction.
+//!
+//! Settings → Report tweaks chooses the layout and the colours (`Look`):
+//! - landscape: one column per value (`Table`), drawn below;
+//! - portrait: one column per group — File, Picture, Sound — with a line per
+//!   value, label then value (`Stack`); rows are as tall as their longest cell;
+//! - light or dark: dark paints every page, rows and thumbnail backgrounds.
 //!
 //! ## Page layout (A4 landscape: 297 × 210 mm)
 //!
@@ -133,10 +139,10 @@ use crate::settings::Settings;
 // All layout constants use millimetres, consistent with `printpdf`'s `Mm(…)` unit wrapper.
 // ISO 216 A4 paper: 210 × 297 mm (portrait). Landscape = 297 × 210 mm.
 
-/// Page width (A4 landscape wide dimension) = 297 mm.
-const W: f32 = 297.0;
-/// Page height (A4 landscape narrow dimension) = 210 mm.
-const H: f32 = 210.0;
+/// Long side of an A4 page (mm): the width in landscape.
+const A4_LONG: f32 = 297.0;
+/// Short side of an A4 page (mm): the width in portrait.
+const A4_SHORT: f32 = 210.0;
 /// Uniform page margin applied to all four sides = 12 mm.
 /// The printable area is therefore (W - 2M) × (H - 2M) = 273 × 186 mm.
 const M: f32 = 12.0;
@@ -181,16 +187,83 @@ const FS_CELL:  f32 = 6.5;  // ≈ 2.3 mm — smallest readable at A4 printing r
 
 // Default accent colour — used as fallback when settings hex is invalid.
 const DEFAULT_ACCENT1: (f32, f32, f32) = (0.122, 0.620, 0.871); // #1F9EDE Bartleby blue
-/// Light grey (#F1F3F6) — alternating row background for even-numbered rows.
-const ROW_EVEN:   (f32, f32, f32) = (0.945, 0.953, 0.965);
-/// Pure white (#FFFFFF) — alternating row background for odd-numbered rows.
-const ROW_ODD:    (f32, f32, f32) = (1.000, 1.000, 1.000);
-/// Near-black (#222222) — primary text colour on white/light backgrounds.
-const TEXT_DARK:  (f32, f32, f32) = (0.133, 0.133, 0.133);
-/// Pure white (#FFFFFF) — text colour on dark backgrounds (column headers).
+/// Pure white (#FFFFFF) — text colour on the accent band (column headers).
 const TEXT_WHITE: (f32, f32, f32) = (1.000, 1.000, 1.000);
-/// Medium grey (#666672) — secondary text: contact info, source path, generated date.
-const TEXT_MID:   (f32, f32, f32) = (0.400, 0.420, 0.450);
+
+type Rgbf = (f32, f32, f32);
+
+/// Page size and colours of one report (Settings → Report tweaks: layout
+/// and theme).
+struct Look {
+    /// Page width and height (mm).
+    w:        f32,
+    h:        f32,
+    /// Portrait: one column per group, a line per value (see `Stack`).
+    portrait: bool,
+    /// Page background. Light pages are left unpainted (white paper).
+    page:     Rgbf,
+    dark:     bool,
+    /// Alternating row backgrounds.
+    row_even: Rgbf,
+    row_odd:  Rgbf,
+    /// Values; secondary text (contact, paths, labels); titles.
+    text:     Rgbf,
+    text_mid: Rgbf,
+    strong:   Rgbf,
+    /// Directory rows: height, background. Row separators; footer text.
+    dir_h:    f32,
+    dir_bg:   Rgbf,
+    rule:     Rgbf,
+    footer:   Rgbf,
+    accent:   Rgbf,
+}
+
+impl Look {
+    fn new(settings: &Settings) -> Self {
+        let accent   = hex_to_rgb(&settings.accent_color_1, DEFAULT_ACCENT1);
+        let portrait = settings.report_portrait();
+        let (w, h)   = if portrait { (A4_SHORT, A4_LONG) } else { (A4_LONG, A4_SHORT) };
+        // Portrait rows are taller: a thinner directory row leaves them room.
+        let dir_h    = if portrait { 12.0 } else { RH };
+        let mix = |a: Rgbf, b: Rgbf, t: f32| (
+            a.0 * t + b.0 * (1.0 - t), a.1 * t + b.1 * (1.0 - t), a.2 * t + b.2 * (1.0 - t));
+        if settings.report_dark() {
+            let page = (0.090, 0.098, 0.114); // #171920
+            Look {
+                w, h, portrait, page, dark: true, dir_h,
+                row_even: (0.125, 0.137, 0.157), // #202328
+                row_odd:  page,
+                text:     (0.890, 0.902, 0.918),
+                text_mid: (0.600, 0.627, 0.667),
+                strong:   (1.0, 1.0, 1.0),
+                dir_bg:   mix(accent, (0.110, 0.118, 0.137), 0.22),
+                rule:     (0.200, 0.216, 0.243),
+                footer:   (0.520, 0.545, 0.580),
+                accent,
+            }
+        } else {
+            Look {
+                w, h, portrait, page: (1.0, 1.0, 1.0), dark: false, dir_h,
+                row_even: (0.945, 0.953, 0.965), // #F1F3F6
+                row_odd:  (1.0, 1.0, 1.0),
+                text:     (0.133, 0.133, 0.133), // #222222
+                text_mid: (0.400, 0.420, 0.450), // #666B72
+                strong:   (0.0, 0.0, 0.0),
+                dir_bg:   (0.90, 0.93, 0.96),
+                rule:     (0.82, 0.86, 0.90),
+                footer:   (0.55, 0.55, 0.58),
+                accent,
+            }
+        }
+    }
+
+    /// Paints the page background (dark theme), before anything else is drawn.
+    fn paint_page(&self, layer: &PdfLayerReference) {
+        if self.dark {
+            fill_rect(layer, 0.0, 0.0, self.w, self.h, self.page.0, self.page.1, self.page.2);
+        }
+    }
+}
 
 // ── File type classification (for thumbnail selection) ────────────────────────
 //
@@ -334,6 +407,7 @@ fn wrap_rich_words(words: &[RichWord], max_mm: f32, fs: f32) -> Vec<Vec<RichWord
 /// Renders "Comments:" bold on its own line, then the comment text below.
 fn draw_location_line(
     layer:     &PdfLayerReference,
+    look:      &Look,
     font_bold: &IndirectFontRef,
     font_reg:  &IndirectFontRef,
     location:  &str,
@@ -344,16 +418,18 @@ fn draw_location_line(
     const TEXT_X: f32 = M + 2.0;
     *cursor -= 2.5;
     let ty = *cursor - 3.2;
-    set_color(layer, TEXT_DARK);
+    set_color(layer, look.text);
     crate::pdf_fonts::put_text(&layer, "Location:", 8.0, Mm(TEXT_X), Mm(ty), font_bold);
     let lw = text_width_mm("Location:", 8.0, true);
-    fill_rect(layer, TEXT_X, ty - 1.0, TEXT_X + lw, ty - 0.5, 0.0, 0.0, 0.0);
+    fill_rect(layer, TEXT_X, ty - 1.0, TEXT_X + lw, ty - 0.5, look.text.0, look.text.1, look.text.2);
+    set_color(layer, look.text);
     crate::pdf_fonts::put_text(&layer, location, FS, Mm(TEXT_X + lw + 2.0), Mm(ty), font_reg);
     *cursor -= 4.5 + 3.0;
 }
 
 fn draw_rich_comment(
     layer:     &PdfLayerReference,
+    look:      &Look,
     font_reg:  &IndirectFontRef,
     font_bold: &IndirectFontRef,
     font_ital: &IndirectFontRef,
@@ -368,7 +444,7 @@ fn draw_rich_comment(
     const BOT_PAD:  f32 = 3.0;
     const TEXT_X:   f32 = M + 2.0;
 
-    let max_mm  = W - M - TEXT_X;
+    let max_mm  = look.w - M - TEXT_X;
     let space_w = text_width_mm(" ", FS, false);
 
     let words = parse_html_to_rich_words(comment);
@@ -385,16 +461,17 @@ fn draw_rich_comment(
 
     // "Comments:" label — bold, dark, underlined
     let label_ty = *cursor - 3.2;
-    set_color(layer, TEXT_DARK);
+    set_color(layer, look.text);
     crate::pdf_fonts::put_text(&layer, "Comments:", LABEL_FS, Mm(TEXT_X), Mm(label_ty), font_bold);
     let label_w = text_width_mm("Comments:", LABEL_FS, true);
-    fill_rect(layer, TEXT_X, label_ty - 1.0, TEXT_X + label_w, label_ty - 0.5, 0.0, 0.0, 0.0);
+    let t = look.text;
+    fill_rect(layer, TEXT_X, label_ty - 1.0, TEXT_X + label_w, label_ty - 0.5, t.0, t.1, t.2);
     *cursor -= LINE_H;
 
     // Comment text lines
     for line in &lines {
         let ty = *cursor - 3.2;
-        set_color(layer, TEXT_DARK);
+        set_color(layer, look.text);
         let mut tx    = TEXT_X;
         let mut first = true;
         for word in line {
@@ -439,31 +516,19 @@ pub fn write_pdf(
     comment:         &str,
     location:        &str,
 ) -> std::io::Result<()> {
-    let accent1 = hex_to_rgb(&settings.accent_color_1, DEFAULT_ACCENT1);
+    let look = Look::new(settings);
 
     // ── Timestamp ──────────────────────────────────────────────────────────────
-    // `Local::now()` : current date/time in the system's local timezone.
-    // `.format(…)` : applies a strftime-style format string (from chrono).
-    //   `%Y` = 4-digit year, `%m` = 2-digit month, `%d` = day, etc.
-    // `.to_string()` : converts chrono's `DelayedFormat` to an owned `String`.
     let now = Local::now().format("%Y-%m-%d at %I:%M %p").to_string();
 
     // ── Create PDF document ────────────────────────────────────────────────────
-    // `PdfDocument::new(title, width, height, first_layer_name)` creates a new
-    // document and returns a 3-tuple:
-    //   - `PdfDocumentReference` : the document handle (cloneable, Arc-backed).
-    //   - `PdfPageIndex`         : index of the first page.
-    //   - `PdfLayerIndex`        : index of the first layer on the first page.
-    //
-    // In PDF, every page has at least one "layer" (called a "content stream" in the
-    // PDF specification). We draw everything on the default layer.
-    //
-    // `Mm(W)` : wraps the width in printpdf's `Mm` unit type.
-    // printpdf uses newtype wrappers (Mm, Pt, Px) to prevent accidental unit mixing.
+    // `PdfDocument::new(title, width, height, first_layer_name)` returns the
+    // document, the first page and its layer. Every page is drawn on its
+    // default layer. Page size: A4, landscape or portrait (`look`).
     let (doc, p1, l1) = PdfDocument::new(
-        format!("Bartleby — {}", report_name),  // PDF document title (visible in Acrobat tab)
-        Mm(W), Mm(H),                         // A4 landscape: 297 × 210 mm
-        "Page 1",                             // name of the first content layer
+        format!("Bartleby — {}", report_name),
+        Mm(look.w), Mm(look.h),
+        "Page 1",
     );
 
     // ── Load built-in fonts ────────────────────────────────────────────────────
@@ -496,51 +561,47 @@ pub fn write_pdf(
     let font_ital    = fonts.italic;
     let font_bold_it = fonts.bold_italic;
 
-    // ── Page index ─────────────────────────────────────────────────────────────
-    // `pages` accumulates (PdfPageIndex, PdfLayerIndex) pairs as new pages are added.
-    // We keep all page indices so we can draw footers on every page at the end,
-    // once we know the total page count. Footers say "Page N / M" — M is unknown
-    // until all data rows have been placed.
+    // ── Pages ──────────────────────────────────────────────────────────────────
+    // Every page is kept: footers ("Page N / M") are drawn once M is known.
     let mut pages: Vec<(PdfPageIndex, PdfLayerIndex)> = vec![(p1, l1)];
 
-    // ── Vertical cursor ────────────────────────────────────────────────────────
-    // Set by draw_header's return value on page 1, reset to H-M on each new page.
-    // IMPORTANT: In printpdf, Y=0 is at the BOTTOM of the page.
+    // Vertical cursor. In printpdf, Y = 0 is the BOTTOM of the page.
     let mut cursor: f32;
 
-    // ── Status column detection ────────────────────────────────────────────────
-    // If at least one entry has a non-None `verify_ok`, we add a "St." status column.
-    // `.iter().any(|item| predicate)` : returns `true` if predicate is true for any item.
-    //   Short-circuits on the first `true` — does not process all entries unnecessarily.
-    // The closure destructures the 4-tuple: `(_, _, _, ok)` — the `_` discards fields
-    // we don't need. `ok.is_some()` checks if verify_ok is Some(true) or Some(false).
-    // The tuple is (FileMeta, hash, rel, ok) — 4 fields.
-    let table = Table::new(entries, settings, hash_col);
+    // Landscape: one column per value (`Table`). Portrait: one column per
+    // group, a line per value (`Stack`).
+    let table = Table::new(entries, settings, hash_col, look.w);
+    let stack = look.portrait.then(|| Stack::new(entries, settings, hash_col, look.w));
+    let headers = |layer: &PdfLayerReference, cursor: &mut f32| match &stack {
+        Some(st) => draw_stack_headers(layer, &look, &font_bold, st, cursor),
+        None     => draw_col_headers(layer, &look, &font_bold, &table, cursor),
+    };
+    let new_page = |pages: &mut Vec<(PdfPageIndex, PdfLayerIndex)>, cursor: &mut f32| {
+        let (np, nl) = doc.add_page(Mm(look.w), Mm(look.h), format!("Page {}", pages.len() + 1));
+        pages.push((np, nl));
+        *cursor = look.h - M;
+        let layer = doc.get_page(np).get_layer(nl);
+        look.paint_page(&layer);
+        headers(&layer, cursor);
+    };
 
-    // ── Draw page 1 header ─────────────────────────────────────────────────────
-    // A block scope `{ … }` creates a lexical scope for `layer`. This ensures `layer`
-    // (which borrows `doc`) is dropped before the data row loop below, avoiding a
-    // borrow conflict: Rust prevents using `doc` (to add pages) while `layer` still
-    // holds a borrow on it.
+    // ── Page 1: header, location, comment, column headers ──────────────────────
     {
-        // `doc.get_page(index)` → `PdfPageReference` (borrows `doc`).
-        // `.get_layer(index)` → `PdfLayerReference` (borrows the page).
-        // Drawing operations are called on the `PdfLayerReference`.
         let layer   = doc.get_page(pages[0].0).get_layer(pages[0].1);
-        let rule_y  = draw_header(&layer, &font_bold, &font_reg, src_path, src_total_bytes, &now, settings, &destinations);
+        look.paint_page(&layer);
+        let rule_y  = draw_header(&layer, &look, &font_bold, &font_reg, src_path, src_total_bytes, &now, settings, &destinations);
         cursor      = rule_y;
-        draw_location_line(&layer, &font_bold, &font_reg, location, &mut cursor);
-        draw_rich_comment(&layer, &font_reg, &font_bold, &font_ital, &font_bold_it, comment, &mut cursor);
+        draw_location_line(&layer, &look, &font_bold, &font_reg, location, &mut cursor);
+        draw_rich_comment(&layer, &look, &font_reg, &font_bold, &font_ital, &font_bold_it, comment, &mut cursor);
         cursor -= 2.0;
-        draw_col_headers(&layer, &font_bold, &table, &mut cursor, accent1);
-    } // `layer` is dropped here, releasing the borrow on `doc`
+        headers(&layer, &mut cursor);
+    }
 
     // ════════════════════════════════════════════════════════════════════════════
     // DATA ROWS — sorted by directory then filename, with directory separator rows
     // ════════════════════════════════════════════════════════════════════════════
 
-    // Build a sorted index: entries are ordered by (directory, filename), both
-    // lower-cased so the sort is case-insensitive.
+    // Case-insensitive (directory, filename) order.
     let mut sorted_indices: Vec<usize> = (0..entries.len()).collect();
     sorted_indices.sort_by(|&a, &b| {
         sort_key_for_rel(&entries[a].2).cmp(&sort_key_for_rel(&entries[b].2))
@@ -551,8 +612,8 @@ pub fn write_pdf(
 
     for &entry_idx in &sorted_indices {
         let (meta, hash, rel, verify_ok) = &entries[entry_idx];
+        let row_h = stack.as_ref().map_or(RH, |st| st.row_height(meta, hash));
 
-        // Compute the directory component of this entry's relative path.
         let dir = {
             let p = Path::new(rel.as_str());
             p.parent()
@@ -560,72 +621,64 @@ pub fn write_pdf(
                 .unwrap_or_default()
         };
 
-        // ── Directory separator row ────────────────────────────────────────────
-        // Drawn once per directory, before the first file in that directory.
+        // ── Directory separator row, before the first file of a directory ─────
         if current_dir.as_deref() != Some(dir.as_str()) {
             current_dir = Some(dir.clone());
-
-            if cursor < M + RH + 2.0 {
-                let (np, nl) = doc.add_page(Mm(W), Mm(H), format!("Page {}", pages.len() + 1));
-                pages.push((np, nl));
-                cursor = H - M;
-                let layer = doc.get_page(np).get_layer(nl);
-                draw_col_headers(&layer, &font_bold, &table, &mut cursor, accent1);
-            }
+            // Room for the directory row and its first file: a directory row
+            // alone at the bottom of a page says nothing.
+            if cursor < M + look.dir_h + row_h + 2.0 { new_page(&mut pages, &mut cursor); }
             {
                 let (pi, li) = *pages.last().unwrap();
                 let layer = doc.get_page(pi).get_layer(li);
                 let dir_label = if dir.is_empty() { "/".to_string() } else { dir.clone() };
-                draw_dir_separator(&layer, &font_bold, &dir_label, cursor, accent1);
+                draw_dir_separator(&layer, &look, &font_bold, &dir_label, cursor);
             }
-            cursor -= RH;
+            cursor -= look.dir_h;
         }
 
         // ── Page break check ───────────────────────────────────────────────────
-        if cursor < M + RH + 2.0 {
-            let (np, nl) = doc.add_page(Mm(W), Mm(H), format!("Page {}", pages.len() + 1));
-            pages.push((np, nl));
-            cursor = H - M;
-            let layer = doc.get_page(np).get_layer(nl);
-            draw_col_headers(&layer, &font_bold, &table, &mut cursor, accent1);
-        }
+        if cursor < M + row_h + 2.0 { new_page(&mut pages, &mut cursor); }
 
-        // ── Get the layer for the current (last) page ──────────────────────────
         let (pi, li) = *pages.last().unwrap();
         let layer    = doc.get_page(pi).get_layer(li);
 
         // ── Alternating row background (counts only file rows, not dir rows) ───
-        let bg = if file_row_i % 2 == 0 { ROW_EVEN } else { ROW_ODD };
-        fill_rect(&layer, M, cursor - RH, W - M, cursor, bg.0, bg.1, bg.2);
-
-        // ── Row separator ──────────────────────────────────────────────────────
-        draw_hline(&layer, M, W - M, cursor - RH);
+        let bg = if file_row_i % 2 == 0 { look.row_even } else { look.row_odd };
+        fill_rect(&layer, M, cursor - row_h, look.w - M, cursor, bg.0, bg.1, bg.2);
+        draw_hline(&layer, &look, M, look.w - M, cursor - row_h);
 
         // ── Thumbnail ──────────────────────────────────────────────────────────
         let rel_native = rel.replace('/', std::path::MAIN_SEPARATOR_STR);
         let file_path  = src_path.join(&rel_native);
-
         let ext = Path::new(&meta.name)
             .extension()
             .map(|e| e.to_string_lossy().to_lowercase())
             .unwrap_or_default();
+        draw_thumb(&doc, &layer, &file_path, &ext, cursor, row_h, bg);
 
-        draw_thumb(&doc, &layer, &file_path, &ext, cursor, bg);
-
-        // ── Vertical position for text in this row ─────────────────────────────
-        set_color(&layer, TEXT_DARK);
-        let ty     = cursor - RH / 2.0 - 1.5;
+        // ── Vertical position for one-line text in this row ────────────────────
+        set_color(&layer, look.text);
+        let ty = cursor - row_h / 2.0 - 1.5;
 
         // ── Status column (OK / ERR) ───────────────────────────────────────────
         if let Some(ok) = verify_ok {
             let (label, (r, g, b)) = if *ok {
-                ("OK", (0.15_f32, 0.55_f32, 0.20_f32))
+                if look.dark { ("OK", (0.35_f32, 0.80_f32, 0.45_f32)) } else { ("OK", (0.15_f32, 0.55_f32, 0.20_f32)) }
+            } else if look.dark {
+                ("ERR", (1.0_f32, 0.40_f32, 0.35_f32))
             } else {
                 ("ERR", (0.75_f32, 0.10_f32, 0.10_f32))
             };
             layer.set_fill_color(Color::Rgb(Rgb::new(r, g, b, None)));
             crate::pdf_fonts::put_text(&layer, label, FS_CELL + 1.0, Mm(M + TW + 3.0), Mm(ty), &font_reg);
-            set_color(&layer, TEXT_DARK);
+            set_color(&layer, look.text);
+        }
+
+        if let Some(st) = &stack {
+            st.draw_row(&layer, &look, &font_reg, &font_bold, meta, hash, cursor);
+            cursor -= row_h;
+            file_row_i += 1;
+            continue;
         }
 
         // ── Data columns ───────────────────────────────────────────────────────
@@ -656,7 +709,7 @@ pub fn write_pdf(
             }
         }
 
-        cursor -= RH;
+        cursor -= row_h;
         file_row_i += 1;
     }
 
@@ -673,7 +726,7 @@ pub fn write_pdf(
     for (page_i, (pi, li)) in pages.iter().enumerate() {
         let layer = doc.get_page(*pi).get_layer(*li);
         // `*pi` and `*li` : dereference the references from `pages.iter()`.
-        draw_footer(&layer, &font_reg, page_i + 1, pages.len(), entries.len(), accent1);
+        draw_footer(&layer, &look, &font_reg, page_i + 1, pages.len(), entries.len());
     }
 
     // ════════════════════════════════════════════════════════════════════════════
@@ -721,6 +774,7 @@ pub fn write_pdf(
 /// ```
 fn draw_header(
     layer:           &PdfLayerReference,
+    look:            &Look,
     bold:            &IndirectFontRef,
     reg:             &IndirectFontRef,
     src_path:        &Path,
@@ -729,14 +783,14 @@ fn draw_header(
     settings:        &Settings,
     destinations:    &[PathBuf],
 ) -> f32 {
-    let top_y = H - M - 4.0;
+    let top_y = look.h - M - 4.0;
     let mut ly = top_y;
 
     // ── LEFT BLOCK — Logo + Company + Contact (drawn first) ──────────────────
 
     if !settings.logo_path.is_empty() {
         if let Ok(dyn_img) = ::image::open(&settings.logo_path) {
-            let rgb = rgba_to_rgb_white(dyn_img.into_rgba8());
+            let rgb = rgba_on_bg(dyn_img.into_rgba8(), look.page);
             let (iw, ih) = (rgb.width() as f32, rgb.height() as f32);
             const LW: f32 = 30.0;
             const LH: f32 = 12.0;
@@ -769,7 +823,7 @@ fn draw_header(
     }
 
     if !settings.company.is_empty() {
-        set_color(layer, TEXT_DARK);
+        set_color(layer, look.text);
         crate::pdf_fonts::put_text(&layer, settings.company.to_uppercase(), FS_TITLE, Mm(M), Mm(ly), bold);
         ly -= 5.0;
     }
@@ -786,7 +840,7 @@ fn draw_header(
     .join(" / ");
 
     if !contact_line.is_empty() {
-        set_color(layer, TEXT_MID);
+        set_color(layer, look.text_mid);
         crate::pdf_fonts::put_text(&layer, &contact_line, FS_SUB, Mm(M), Mm(ly), reg);
         ly -= 4.5;
     }
@@ -796,50 +850,45 @@ fn draw_header(
     // 5 mm gap between contact line and project title.
     let mut cy = ly - 5.0;
 
-    // Max chars that fit in the full printable width (used for path truncation).
-    let max_line_chars = ((W - 2.0 * M - 4.0) / (FS_SUB * 0.155)) as usize;
 
     // PROJECT NAME — centered, bold, underlined
     if !settings.project_title.is_empty() {
         let project_text = settings.project_title.to_uppercase();
-        set_color(layer, (0.0, 0.0, 0.0));
+        set_color(layer, look.strong);
         let text_w = text_width_mm(&project_text, FS_TITLE + 2.0, true);
-        let cx = ((W / 2.0) - text_w / 2.0).max(M);
+        let cx = ((look.w / 2.0) - text_w / 2.0).max(M);
         crate::pdf_fonts::put_text(&layer, &project_text, FS_TITLE + 2.0, Mm(cx), Mm(cy), bold);
         // Manual underline: thin filled rect 0.8 mm below baseline
-        fill_rect(layer, cx, cy - 1.3, (cx + text_w).min(W - M), cy - 0.7, 0.0, 0.0, 0.0);
+        let k = look.strong;
+        fill_rect(layer, cx, cy - 1.3, (cx + text_w).min(look.w - M), cy - 0.7, k.0, k.1, k.2);
         cy -= 7.0;
     }
 
     // "Backup Report – YYYY-MM-DD at HH:MM:SS" — bold, centered
     let report_line = format!("Backup Report  –  {}", now);
-    set_color(layer, TEXT_DARK);
+    set_color(layer, look.text);
     let rw = text_width_mm(&report_line, FS_TITLE - 3.0, true);
-    let rx = ((W / 2.0) - rw / 2.0).max(M);
+    let rx = ((look.w / 2.0) - rw / 2.0).max(M);
     crate::pdf_fonts::put_text(&layer, &report_line, FS_TITLE - 3.0, Mm(rx), Mm(cy), bold);
     cy -= 5.5;
 
     // "Source : /path – size" — regular, centered
     let src_str  = src_path.to_string_lossy().to_string();
     let size_str = crate::metadata::format_size(src_total_bytes);
-    let overhead = format!("Source :   –  {}", size_str).chars().count();
-    let max_path = max_line_chars.saturating_sub(overhead);
-    let src_disp = truncate_path_tail(&src_str, max_path);
-    let src_line = format!("Source : {}  –  {}", src_disp, size_str);
-    set_color(layer, TEXT_MID);
+    let line_w   = look.w - 2.0 * M;
+    let src_line = path_line("Source : ", &src_str, &format!("  –  {}", size_str), line_w, FS_SUB);
+    set_color(layer, look.text_mid);
     let sw = text_width_mm(&src_line, FS_SUB, false);
-    let sx = ((W / 2.0) - sw / 2.0).max(M);
+    let sx = ((look.w / 2.0) - sw / 2.0).max(M);
     crate::pdf_fonts::put_text(&layer, &src_line, FS_SUB, Mm(sx), Mm(cy), reg);
     cy -= 4.5;
 
     // Destinations — regular, centered, slightly smaller
-    let max_dst = max_line_chars.saturating_sub(20); // subtract "Destination N : " overhead
     for (i, dst) in destinations.iter().enumerate() {
         let dst_str  = dst.to_string_lossy().to_string();
-        let dst_disp = truncate_path_tail(&dst_str, max_dst);
-        let dst_line = format!("Destination {} : {}", i + 1, dst_disp);
+        let dst_line = path_line(&format!("Destination {} : ", i + 1), &dst_str, "", line_w, FS_SUB - 0.5);
         let dw = text_width_mm(&dst_line, FS_SUB - 0.5, false);
-        let dx = ((W / 2.0) - dw / 2.0).max(M);
+        let dx = ((look.w / 2.0) - dw / 2.0).max(M);
         crate::pdf_fonts::put_text(&layer, &dst_line, FS_SUB - 0.5, Mm(dx), Mm(cy), reg);
         cy -= 4.0;
     }
@@ -897,6 +946,17 @@ fn text_width_mm(text: &str, font_size_pt: f32, bold: bool) -> f32 {
     units / 1000.0 * font_size_pt * 0.3528
 }
 
+/// `prefix + path + suffix`, the path cut from the left ("…tail") until the
+/// line is at most `max_w` wide.
+fn path_line(prefix: &str, path: &str, suffix: &str, max_w: f32, fs: f32) -> String {
+    let mut n = path.chars().count();
+    loop {
+        let line = format!("{}{}{}", prefix, truncate_path_tail(path, n), suffix);
+        if n == 0 || text_width_mm(&line, fs, false) <= max_w { return line; }
+        n -= 1;
+    }
+}
+
 /// Truncates a path string to `max_chars` by keeping the tail, prefixed with "…".
 fn truncate_path_tail(path: &str, max_chars: usize) -> String {
     let n = path.chars().count();
@@ -926,7 +986,7 @@ mod tests {
         }
     }
     fn table(entries: &[(FileMeta, String, String, Option<bool>)]) -> Table<'static> {
-        Table::new(entries, &Settings::default(), "MD5")
+        Table::new(entries, &Settings::default(), "MD5", A4_LONG)
     }
 
     #[test]
@@ -939,7 +999,7 @@ mod tests {
             let e = [entry(meta, &hash)];
             let t = table(&e);
             let right = t.data_x() + t.widths.iter().sum::<f32>() + t.hash_w;
-            assert!(right <= W - M + 0.1, "{right}");
+            assert!(right <= A4_LONG - M + 0.1, "{right}");
             for (c, w) in t.columns.iter().zip(&t.widths) {
                 let v = (c.value)(&e[0].0);
                 let (l1, l2) = wrap_text(v, *w - COL_GAP + 0.3, t.fs_cell);
@@ -977,6 +1037,74 @@ mod tests {
     }
 
     #[test]
+    fn portrait_cells_fit_their_column() {
+        let s = Settings { report_layout: "portrait".into(), ..Settings::default() };
+        let e = [entry(full_meta(), &format!("c4{}", "M".repeat(88))), entry(full_meta(), &"b".repeat(32))];
+        let st = Stack::new(&e, &s, "C4", A4_SHORT);
+        let last = st.blocks.last().unwrap();
+        assert!(last.x + last.w <= A4_SHORT - M + 0.1);
+        assert_eq!(st.blocks.iter().map(|b| b.group.name()).collect::<Vec<_>>(), ["File", "Picture", "Sound"]);
+        for b in &st.blocks {
+            for l in st.lines(b, &e[0].0, &e[0].1) {
+                let w = text_width_mm(&l.text, l.fs, l.name);
+                let room = if l.name { b.w - COL_GAP } else { b.value_w() };
+                assert!(w <= room + 0.01, "{}: {w} > {room}", l.text);
+            }
+        }
+        // Every value is shown, whole.
+        let file = &st.blocks[0];
+        let shown: String = st.lines(file, &e[0].0, &e[0].1).iter().map(|l| l.text.as_str()).collect();
+        assert!(shown.contains(&e[0].1));
+        assert!(st.row_height(&e[0].0, &e[0].1) >= RH);
+    }
+
+    #[test]
+    fn wrap_lines_keeps_every_character() {
+        for t in ["A001C003_240101_R1AB_EXTRA_LONG_NAME.MXF", "4 ch (4 × mono)", "x", ""] {
+            let lines = wrap_lines(t, 12.0, 6.5, false);
+            assert_eq!(lines.concat().replace(' ', ""), t.replace(' ', ""));
+            for l in &lines { assert!(text_width_mm(l, 6.5, false) <= 12.0 || l.chars().count() == 1); }
+        }
+        assert_eq!(split_parts("abcdef", 2), ["abc", "def"]);
+        assert_eq!(split_parts("abcde", 2), ["abc", "de"]);
+    }
+
+    /// Writes PDF and HTML reports of a folder in the four layouts / themes:
+    /// `BARTLEBY_REPORT_SRC=… BARTLEBY_REPORT_DST=… cargo test report_fixture -- --ignored`
+    #[test]
+    #[ignore]
+    fn report_fixture() {
+        let src = PathBuf::from(std::env::var("BARTLEBY_REPORT_SRC").expect("BARTLEBY_REPORT_SRC"));
+        let dst = PathBuf::from(std::env::var("BARTLEBY_REPORT_DST").expect("BARTLEBY_REPORT_DST"));
+        std::fs::create_dir_all(&dst).unwrap();
+        fn walk(dir: &Path, root: &Path, out: &mut Vec<(FileMeta, String, String, Option<bool>)>) {
+            let mut items: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).collect();
+            items.sort();
+            for p in items {
+                if p.is_dir() { walk(&p, root, out); continue; }
+                let rel = p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                out.push((crate::metadata::extract(&p), "0123456789abcdef0123456789abcdef".into(), rel, Some(true)));
+            }
+        }
+        let mut entries = Vec::new();
+        walk(&src, &src, &mut entries);
+        let total = entries.len() as u64;
+        for layout in ["landscape", "portrait"] {
+            for theme in ["light", "dark"] {
+                let s = Settings {
+                    report_layout: layout.into(), report_theme: theme.into(),
+                    project_title: "Fixture".into(), company: "Bartleby".into(), ..Settings::default()
+                };
+                let name = format!("{layout}_{theme}");
+                write_pdf(&dst, &name, "", &src, total, &[dst.clone()], &entries, &s, "MD5",
+                          "A <b>bold</b> comment", "Paris").unwrap();
+                crate::html_report::write_html(&dst, &name, "", &src, total, &[dst.clone()], &entries, &s, "MD5",
+                          "A <b>bold</b> comment", "Paris").unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn truncate_path_tail_handles_multibyte_paths() {
         let p = format!("/Volumes/Tournage été/{}", "é".repeat(300));
         let t = truncate_path_tail(&p, 50);
@@ -999,11 +1127,12 @@ mod tests {
 /// This is the Rust equivalent of passing a pointer to a float in C.
 fn draw_col_headers(
     layer:   &PdfLayerReference,
+    look:    &Look,
     bold:    &IndirectFontRef,
     table:   &Table,
     cursor:  &mut f32,
-    accent1: (f32, f32, f32),
 ) {
+    let accent1 = look.accent;
     // Group titles row (Picture / Sound), only when there is such a group.
     let spans = report_columns::group_spans(&table.columns);
     let has_groups = spans.iter().any(|(g, _)| !g.title().is_empty());
@@ -1011,7 +1140,7 @@ fn draw_col_headers(
     // Header band height: 8 mm fits FS_HEAD (7 pt ≈ 2.5 mm) with ~2.7 mm top/bottom padding.
     let hh: f32 = 8.0 + gh;
 
-    fill_rect(layer, M, *cursor - hh, W - M, *cursor,
+    fill_rect(layer, M, *cursor - hh, look.w - M, *cursor,
               accent1.0, accent1.1, accent1.2);
 
     // Thin white lines between the groups.
@@ -1079,36 +1208,37 @@ fn draw_col_headers(
 /// duplicating the version string across multiple files.
 fn draw_footer(
     layer:      &PdfLayerReference,
+    look:       &Look,
     reg:        &IndirectFontRef,
     page_num:   usize,
     page_total: usize,
     file_count: usize,
-    accent1:    (f32, f32, f32),
 ) {
-    fill_rect(layer, M, M + 1.5, W - M, M + 2.2,
+    let (accent1, w) = (look.accent, look.w);
+    fill_rect(layer, M, M + 1.5, w - M, M + 2.2,
               accent1.0, accent1.1, accent1.2);
 
     // Switch to medium grey for footer text — secondary, non-distracting.
     // The tuple `(0.55, 0.55, 0.58)` is passed directly to `set_color`.
-    set_color(layer, (0.55, 0.55, 0.58));
+    set_color(layer, look.footer);
 
     // Page number: approximately centred on the page width.
     // `W / 2.0 - 8.0` : rough centring. A "Page X / Y" string is ~16 mm wide
     // at 6 pt, so we start 8 mm left of centre.
     let page_str = format!("Page {} / {}", page_num, page_total);
-    crate::pdf_fonts::put_text(&layer, &page_str, 6.0, Mm(W / 2.0 - 8.0), Mm(M - 1.5), reg);
+    crate::pdf_fonts::put_text(&layer, &page_str, 6.0, Mm(w / 2.0 - 8.0), Mm(M - 1.5), reg);
 
     // App credit: 4 mm below the page number, slightly smaller font.
     // Positioned at `M - 5.5` mm (close to the bottom margin).
     let made_str = format!("Made with Bartleby {}", crate::VERSION);
-    crate::pdf_fonts::put_text(&layer, &made_str, 5.5, Mm(W / 2.0 - 14.0), Mm(M - 5.5), reg);
+    crate::pdf_fonts::put_text(&layer, &made_str, 5.5, Mm(w / 2.0 - 14.0), Mm(M - 5.5), reg);
 
     // File count: right-aligned, shown only on the last page.
     // `page_num == page_total` : equality check. In Rust, `==` is used for all types;
     // there is no `===` (strict equality) — Rust has no implicit type coercion.
     if page_num == page_total {
         let count_str = format!("{} file(s)", file_count);
-        crate::pdf_fonts::put_text(&layer, &count_str, 6.0, Mm(W - M - 20.0), Mm(M - 1.5), reg);
+        crate::pdf_fonts::put_text(&layer, &count_str, 6.0, Mm(w - M - 20.0), Mm(M - 1.5), reg);
     }
 }
 
@@ -1151,6 +1281,7 @@ impl<'a> Table<'a> {
         entries:  &[(FileMeta, String, String, Option<bool>)],
         settings: &Settings,
         hash_col: &'a str,
+        page_w:   f32,
     ) -> Self {
         let hash_col   = report_columns::hash_label(settings, hash_col);
         let columns    = report_columns::used(settings, entries.iter().map(|e| &e.0));
@@ -1185,7 +1316,7 @@ impl<'a> Table<'a> {
 
         // Room left by the margins, the thumbnail and status columns. `t` is how
         // far each column can go from its minimum (0) to its natural width (1).
-        let avail = (W - M) - (M + TW + 2.0) - if has_status { STATUS_W } else { 0.0 };
+        let avail = (page_w - M) - (M + TW + 2.0) - if has_status { STATUS_W } else { 0.0 };
         let fill = |hash: (f32, f32)| {
             let natural = sizes.iter().map(|s| s.0).sum::<f32>() + hash.0;
             let min     = sizes.iter().map(|s| s.1).sum::<f32>() + hash.1;
@@ -1232,6 +1363,280 @@ impl<'a> Table<'a> {
         if !self.hash_col.is_empty() && !self.columns.is_empty() { xs.push(x); }
         xs
     }
+}
+
+// ── Portrait layout ───────────────────────────────────────────────────────────
+//
+// A4 portrait has no room for one column per value. Each group (File, Picture,
+// Sound) gets one column instead, with a line per value: label, then value.
+//
+// ```text
+// Preview │ FILE                    │ PICTURE                 │ SOUND
+// [thumb] │ A001C003_240101.MXF     │ Resolution  3840x2160   │ Codec        PCM
+//         │ Type      MXF           │ Codec       ProRes 4444 │ Sample Rate  48 kHz
+//         │ Size      396.2 MB      │ Gamut       S-Gamut3    │ Channels     2 ch
+//         │ MD5       7f3c…         │ …                       │
+// ```
+
+/// Height of one line of a portrait cell (mm).
+const STACK_LH: f32 = 3.0;
+/// Least space above the first and below the last line of a portrait cell (mm).
+const STACK_PAD: f32 = 2.2;
+/// Font size of the labels of a portrait cell.
+const FS_STACK_LABEL: f32 = 5.5;
+/// Space between a label and its value (mm).
+const LABEL_GAP: f32 = 1.5;
+/// Widest a portrait column gets before the others share the room (mm).
+const BLOCK_MAX_W: f32 = 90.0;
+
+/// One column of a portrait report: a group, with a line per value.
+struct Block {
+    group:   report_columns::Group,
+    columns: Vec<&'static Column>,
+    /// The checksum is the last line of the File column.
+    hash:    bool,
+    x:       f32,
+    w:       f32,
+    /// Width of the widest label.
+    label_w: f32,
+}
+
+impl Block {
+    /// Width left for a value after its label.
+    fn value_w(&self) -> f32 { (self.w - COL_GAP - self.label_w - LABEL_GAP).max(5.0) }
+}
+
+/// One line of a portrait cell.
+struct StackLine<'a> {
+    /// Shown on the first line of a value only.
+    label: Option<&'a str>,
+    text:  String,
+    /// The file name: bold, over the whole width of the column.
+    name:  bool,
+    fs:    f32,
+}
+
+/// The table of a portrait report, computed once from all the entries.
+struct Stack<'a> {
+    blocks:     Vec<Block>,
+    hash_col:   &'a str,
+    has_status: bool,
+    /// Hashes are cut in this many equal parts at this size — the same on
+    /// every row, as in the landscape table, and never shortened.
+    hash_parts: usize,
+    hash_fs:    f32,
+}
+
+fn is_name(c: &Column) -> bool { c.csv_label == "Name" }
+
+impl<'a> Stack<'a> {
+    fn new(
+        entries:  &[(FileMeta, String, String, Option<bool>)],
+        settings: &Settings,
+        hash_col: &'a str,
+        page_w:   f32,
+    ) -> Self {
+        use report_columns::Group;
+        let hash_col   = report_columns::hash_label(settings, hash_col);
+        let columns    = report_columns::used(settings, entries.iter().map(|e| &e.0));
+        let has_status = entries.iter().any(|(_, _, _, ok)| ok.is_some());
+        let has_hash   = !hash_col.is_empty() && entries.iter().any(|e| !e.1.is_empty());
+
+        let mut blocks: Vec<Block> = Vec::new();
+        let mut i = 0;
+        for (group, n) in report_columns::group_spans(&columns) {
+            blocks.push(Block { group, columns: columns[i..i + n].to_vec(), hash: false, x: 0.0, w: 0.0, label_w: 0.0 });
+            i += n;
+        }
+        if has_hash {
+            match blocks.iter_mut().find(|b| b.group == Group::File) {
+                Some(b) => b.hash = true,
+                None => blocks.insert(0, Block {
+                    group: Group::File, columns: Vec::new(), hash: true, x: 0.0, w: 0.0, label_w: 0.0,
+                }),
+            }
+        }
+
+        // Natural width: widest label + widest value; least: label + 18 mm.
+        let widest_hash = entries.iter().map(|e| text_width_mm(&e.1, FS_CELL, false)).fold(0.0_f32, f32::max);
+        let mut sizes: Vec<(f32, f32)> = Vec::new();
+        for b in &mut blocks {
+            let labels = b.columns.iter().filter(|c| !is_name(c)).map(|c| c.label)
+                .chain(b.hash.then_some(hash_col));
+            b.label_w = labels.map(|l| text_width_mm(l, FS_STACK_LABEL, false)).fold(0.0_f32, f32::max);
+            let lead = b.label_w + LABEL_GAP;
+            let mut natural = text_width_mm(b.group.name(), FS_HEAD, true);
+            for e in entries {
+                for c in &b.columns {
+                    let v = (c.value)(&e.0);
+                    natural = natural.max(if is_name(c) { text_width_mm(v, FS_CELL, true) }
+                                          else { lead + text_width_mm(v, FS_CELL, false) });
+                }
+            }
+            if b.hash { natural = natural.max(lead + widest_hash); }
+            let natural = (natural + COL_GAP).min(BLOCK_MAX_W);
+            sizes.push((natural, (lead + 18.0 + COL_GAP).min(natural)));
+        }
+
+        let x0    = M + TW + 2.0 + if has_status { STATUS_W } else { 0.0 };
+        let avail = page_w - M - x0;
+        let nat: f32 = sizes.iter().map(|s| s.0).sum();
+        let min: f32 = sizes.iter().map(|s| s.1).sum();
+        let widths: Vec<f32> = if nat <= avail {
+            // Spread the room left over, in proportion.
+            sizes.iter().map(|s| s.0 * avail / nat.max(0.01)).collect()
+        } else if min <= avail {
+            let t = (avail - min) / (nat - min).max(0.01);
+            sizes.iter().map(|s| s.1 + t * (s.0 - s.1)).collect()
+        } else {
+            sizes.iter().map(|s| s.1 * avail / min).collect()
+        };
+        let mut x = x0;
+        for (b, w) in blocks.iter_mut().zip(widths) {
+            b.x = x;
+            b.w = w;
+            x += w;
+        }
+
+        // Hash: as many equal parts as the widest one needs.
+        let (mut hash_parts, mut hash_fs) = (1, FS_CELL);
+        if let Some(b) = blocks.iter().find(|b| b.hash) {
+            let vw = b.value_w();
+            hash_parts = ((widest_hash / vw).ceil() as usize).max(1);
+            let part_w = entries.iter()
+                .flat_map(|e| split_parts(&e.1, hash_parts))
+                .map(|p| text_width_mm(&p, 1.0, false))
+                .fold(0.0_f32, f32::max);
+            if part_w > 0.0 { hash_fs = (vw / part_w).min(FS_CELL); }
+        }
+        Stack { blocks, hash_col, has_status, hash_parts, hash_fs }
+    }
+
+    /// Lines of one cell.
+    fn lines(&self, b: &Block, meta: &FileMeta, hash: &str) -> Vec<StackLine<'_>> {
+        let mut out = Vec::new();
+        for c in &b.columns {
+            let v = (c.value)(meta);
+            if v.is_empty() { continue; }
+            if is_name(c) {
+                for t in wrap_lines(v, b.w - COL_GAP, FS_CELL, true) {
+                    out.push(StackLine { label: None, text: t, name: true, fs: FS_CELL });
+                }
+            } else {
+                for (i, t) in wrap_lines(v, b.value_w(), FS_CELL, false).into_iter().enumerate() {
+                    out.push(StackLine { label: (i == 0).then_some(c.label), text: t, name: false, fs: FS_CELL });
+                }
+            }
+        }
+        if b.hash && !hash.is_empty() {
+            for (i, t) in split_parts(hash, self.hash_parts).into_iter().enumerate() {
+                out.push(StackLine { label: (i == 0).then_some(self.hash_col), text: t, name: false, fs: self.hash_fs });
+            }
+        }
+        out
+    }
+
+    /// Height of the row of one file: its tallest cell, at least `RH`.
+    fn row_height(&self, meta: &FileMeta, hash: &str) -> f32 {
+        let n = self.blocks.iter().map(|b| self.lines(b, meta, hash).len()).max().unwrap_or(0);
+        (n as f32 * STACK_LH + 2.0 * STACK_PAD).max(RH)
+    }
+
+    fn draw_row(
+        &self,
+        layer:  &PdfLayerReference,
+        look:   &Look,
+        reg:    &IndirectFontRef,
+        bold:   &IndirectFontRef,
+        meta:   &FileMeta,
+        hash:   &str,
+        cursor: f32,
+    ) {
+        let cells: Vec<Vec<StackLine>> = self.blocks.iter().map(|b| self.lines(b, meta, hash)).collect();
+        let n = cells.iter().map(|c| c.len()).max().unwrap_or(0);
+        let row_h = (n as f32 * STACK_LH + 2.0 * STACK_PAD).max(RH);
+        // The lines of every cell start on the same baseline, the whole
+        // block centred in the row.
+        let top = cursor - (row_h - n as f32 * STACK_LH) / 2.0;
+        for (i, (b, lines)) in self.blocks.iter().zip(&cells).enumerate() {
+            if i > 0 {
+                let x = b.x - COL_GAP / 2.0;
+                let r = look.rule;
+                fill_rect(layer, x - 0.1, cursor - row_h + 1.5, x + 0.1, cursor - 1.5, r.0, r.1, r.2);
+            }
+            for (j, l) in lines.iter().enumerate() {
+                let y = top - (j as f32 + 1.0) * STACK_LH + 0.8;
+                if let Some(label) = l.label {
+                    set_color(layer, look.text_mid);
+                    crate::pdf_fonts::put_text(layer, label, FS_STACK_LABEL, Mm(b.x), Mm(y), reg);
+                }
+                set_color(layer, look.text);
+                let x = if l.name { b.x } else { b.x + b.label_w + LABEL_GAP };
+                crate::pdf_fonts::put_text(layer, &l.text, l.fs, Mm(x), Mm(y), if l.name { bold } else { reg });
+            }
+        }
+    }
+}
+
+/// Column headers of a portrait report: one title per group.
+fn draw_stack_headers(
+    layer:  &PdfLayerReference,
+    look:   &Look,
+    bold:   &IndirectFontRef,
+    stack:  &Stack,
+    cursor: &mut f32,
+) {
+    let hh: f32 = 8.0;
+    let a = look.accent;
+    fill_rect(layer, M, *cursor - hh, look.w - M, *cursor, a.0, a.1, a.2);
+    for b in stack.blocks.iter().skip(1) {
+        let x = b.x - COL_GAP / 2.0;
+        fill_rect(layer, x - 0.1, *cursor - hh, x + 0.1, *cursor, 1.0, 1.0, 1.0);
+    }
+    set_color(layer, TEXT_WHITE);
+    let hy = *cursor - 5.5;
+    crate::pdf_fonts::put_text(layer, "Preview", FS_HEAD, Mm(M + 1.5), Mm(hy), bold);
+    if stack.has_status {
+        crate::pdf_fonts::put_text(layer, "St.", FS_HEAD, Mm(M + TW + 4.0), Mm(hy), bold);
+    }
+    for b in &stack.blocks {
+        crate::pdf_fonts::put_text(layer, b.group.name().to_uppercase(), FS_HEAD, Mm(b.x), Mm(hy), bold);
+    }
+    *cursor -= hh + 1.0;
+}
+
+/// `text` on as many lines of width `w` as it needs, broken at a space or
+/// after an underscore when there is one, else where the line is full.
+fn wrap_lines(text: &str, w: f32, fs: f32, bold: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text.trim();
+    while !rest.is_empty() {
+        if text_width_mm(rest, fs, bold) <= w { out.push(rest.to_string()); break; }
+        let mut end = 0;
+        for (i, c) in rest.char_indices() {
+            let e = i + c.len_utf8();
+            if text_width_mm(&rest[..e], fs, bold) > w { break; }
+            end = e;
+        }
+        if end == 0 { end = rest.chars().next().map_or(rest.len(), char::len_utf8); }
+        let search_end = end + usize::from(rest[end..].starts_with(' '));
+        let split = rest[..search_end].rfind([' ', '_'])
+            .map(|i| if rest[i..].starts_with('_') { i + 1 } else { i })
+            .filter(|&i| i > 0)
+            .unwrap_or(end);
+        out.push(rest[..split].trim_end().to_string());
+        rest = rest[split..].trim_start();
+    }
+    out
+}
+
+/// `text` cut in `n` parts of (almost) equal length.
+fn split_parts(text: &str, n: usize) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() { return Vec::new(); }
+    let n = n.clamp(1, chars.len());
+    let size = (chars.len() + n - 1) / n;
+    chars.chunks(size).map(|c| c.iter().collect()).collect()
 }
 
 /// Returns a `(directory, filename)` sort key for a relative path, lower-cased.
@@ -1297,18 +1702,19 @@ fn draw_folder_icon_pdf(
 /// Draws a full-width directory separator row: light background, folder icon, directory label.
 fn draw_dir_separator(
     layer:   &PdfLayerReference,
+    look:    &Look,
     bold:    &IndirectFontRef,
     dir:     &str,
     cursor:  f32,
-    accent1: (f32, f32, f32),
 ) {
-    fill_rect(layer, M, cursor - RH, W - M, cursor, 0.90, 0.93, 0.96);
-    draw_hline(layer, M, W - M, cursor - RH);
+    let (accent1, d) = (look.accent, look.dir_bg);
+    fill_rect(layer, M, cursor - look.dir_h, look.w - M, cursor, d.0, d.1, d.2);
+    draw_hline(layer, look, M, look.w - M, cursor - look.dir_h);
     let icon_cx = M + 1.0 + TW / 2.0;
-    let icon_cy = cursor - RH / 2.0;
+    let icon_cy = cursor - look.dir_h / 2.0;
     draw_folder_icon_pdf(layer, icon_cx, icon_cy, accent1.0, accent1.1, accent1.2);
-    set_color(layer, TEXT_DARK);
-    let ty = cursor - RH / 2.0 - 1.5;
+    set_color(layer, look.text);
+    let ty = cursor - look.dir_h / 2.0 - 1.5;
     crate::pdf_fonts::put_text(&layer, dir, FS_HEAD + 0.5, Mm(M + TW + 3.0), Mm(ty), bold);
 }
 
@@ -1342,6 +1748,7 @@ fn draw_thumb(
     path:  &Path,
     ext:   &str,
     row_y: f32,
+    row_h: f32,
     bg:    (f32, f32, f32),   // row background colour for alpha compositing
 ) {
     // X position: M (left margin) + 1 mm inset so the image doesn't touch the row rule.
@@ -1349,7 +1756,7 @@ fn draw_thumb(
     // Y position: vertically centred within the row.
     // `row_y - RH` = bottom of row. `(RH - TH) / 2.0` = top/bottom padding.
     // Together: `row_y - RH + (RH - TH) / 2.0` = bottom of the thumbnail cell.
-    let y = row_y - RH + (RH - TH) / 2.0;
+    let y = row_y - row_h + (row_h - TH) / 2.0;
 
     // `.contains(&ext.as_ref())` :
     //   `IMAGE_EXTS` is `&[&str]`. `.contains(item)` checks if any element equals `item`.
@@ -1381,14 +1788,14 @@ fn draw_thumb(
         }
     }
     if !is_sequence_frame && crate::metadata::AUDIO_EXTS.contains(&ext.as_ref()) {
-        if let Some(rgb) = audio_wave(path) {
+        if let Some(rgb) = audio_wave(path, bg) {
             embed_rgb(doc, layer, rgb, None, x, y, TW, TH);
             return;
         }
     }
     // All strategies failed (or the extension matches none of the lists).
     // Show an OS MIME icon or a coloured rectangle.
-    draw_file_icon(doc, layer, ext, x, y);
+    draw_file_icon(doc, layer, ext, x, y, bg);
 }
 
 /// Loads a still image and resizes it to at most 224×144 px for thumbnail use.
@@ -1571,7 +1978,7 @@ fn video_frame(path: &Path) -> Option<RgbImage> {
 /// stdout + stderr). This is slightly more efficient when we don't need the output.
 ///
 /// Returns `None` if `ffmpeg` is not installed or the file cannot be decoded.
-fn audio_wave(path: &Path) -> Option<RgbImage> {
+fn audio_wave(path: &Path, bg: Rgbf) -> Option<RgbImage> {
     let tmp = crate::sidecar::temp_path("_bartleby_wave", "png");
 
     // Suppress console window on Windows, then run ffmpeg.
@@ -1589,7 +1996,7 @@ fn audio_wave(path: &Path) -> Option<RgbImage> {
         .map(|o| o.status.success()).unwrap_or(false);
     if !ok { let _ = std::fs::remove_file(&tmp); return None; }
 
-    let rgb = ::image::open(&tmp).ok().map(|i| rgba_to_rgb_white(i.into_rgba8()));
+    let rgb = ::image::open(&tmp).ok().map(|i| rgba_on_bg(i.into_rgba8(), bg));
     let _   = std::fs::remove_file(&tmp);
     rgb
 }
@@ -1617,8 +2024,9 @@ fn draw_file_icon(
     ext:   &str,   // lowercase file extension, e.g. "pdf", "docx", "zip"
     x:     f32,    // left edge of the thumbnail cell (mm)
     y:     f32,    // bottom edge of the thumbnail cell (mm)
+    bg:    Rgbf,   // row background, under the icon's transparent pixels
 ) {
-    if let Some(rgb) = get_mime_icon(ext) {
+    if let Some(rgb) = get_mime_icon(ext, bg) {
         // Convert the icon size from pixels to mm.
         // 64 px at 96 dpi: 64 / (96 / 25.4) = 64 / 3.779 ≈ 16.93 mm.
         // `.min(TH).min(TW)` : clamp to the cell dimensions so the icon never overflows.
@@ -1686,9 +2094,9 @@ fn draw_file_icon(
 /// it would break the Python string. We mitigate this by using a hard-coded,
 /// safe filename `_bartleby_icon_{ext}.png` where `ext` is always an ASCII
 /// alphabetic string (file extensions are safe).
-fn get_mime_icon(ext: &str) -> Option<RgbImage> {
+fn get_mime_icon(ext: &str, bg: Rgbf) -> Option<RgbImage> {
     // Shared, cached, injection-safe lookup (see sidecar::mime_icon).
-    crate::sidecar::mime_icon(ext_to_mime(ext)).map(rgba_to_rgb_white)
+    crate::sidecar::mime_icon(ext_to_mime(ext)).map(|i| rgba_on_bg(i, bg))
 }
 
 /// Maps common file extensions to their canonical MIME type strings.
@@ -1870,10 +2278,11 @@ fn fill_rect(
 ///
 /// Colour: `(0.82, 0.86, 0.90)` = a light silver-grey (#D0DBDA), subtle enough not
 /// to compete with the data but visible enough to delineate rows.
-fn draw_hline(layer: &PdfLayerReference, x1: f32, x2: f32, y: f32) {
+fn draw_hline(layer: &PdfLayerReference, look: &Look, x1: f32, x2: f32, y: f32) {
     // `y` = the Y of the top edge of the line.
     // `y + 0.3` = the Y of the bottom edge (0.3 mm below).
-    fill_rect(layer, x1, y, x2, y + 0.3, 0.82, 0.86, 0.90);
+    let c = look.rule;
+    fill_rect(layer, x1, y, x2, y + 0.3, c.0, c.1, c.2);
 }
 
 /// Sets the active fill colour for all subsequent drawing operations on this layer.

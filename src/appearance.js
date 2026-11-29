@@ -198,6 +198,7 @@ var BartlebyAppearance = (function() {
     function apply(settings) {
         settings = settings || {};
         setSkin(settings.skin);
+        setScale(settings.ui_scale);
         clearOverrides();
         var theme = settings.theme || 'default';
         var custom = findCustom(settings, theme);
@@ -218,6 +219,18 @@ var BartlebyAppearance = (function() {
             document.body.classList.remove('theme-dark', 'theme-light');
             document.body.classList.add('theme-default'); // CSS @media fallback
         });
+    }
+
+    /** Interface size: zoom of the whole webview (1 = 100 %). */
+    var currentScale = 1;
+    function setScale(scale) {
+        scale = Number(scale) || 1;
+        if (scale < 0.75 || scale > 1.6) scale = 1;
+        if (scale === currentScale) return;
+        currentScale = scale;
+        try {
+            window.__TAURI__.webview.getCurrentWebview().setZoom(scale).catch(function() {});
+        } catch (e) {}
     }
 
     /** Current effective base colours {bg, fg, text, accent} as #rrggbb (for the pickers). */
