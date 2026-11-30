@@ -1558,23 +1558,33 @@ body.win-maximized #app-shell { border: none; }
 body.win-maximized .win-resize { display: none; }
 
 /* Title bar */
-.win-titlebar { user-select: none; -webkit-user-select: none; cursor: default; }
+.win-titlebar { user-select: none; -webkit-user-select: none; cursor: default; position: relative; }
 .win-title {
   flex:          1;
   align-self:    stretch;
   display:       flex;
   align-items:   center;
-  justify-content: center;
   min-width:     40px;
   font-size:     14px;
   font-weight:   600;
   color:         var(--titlebar-txt);
+  pointer-events: auto;
+}
+/* Centred on the whole title bar (= the window), whatever the buttons on each
+   side; clicks go through to the drag region. */
+.win-title-text {
+  position:      absolute;
+  left:          50%;
+  top:           50%;
+  transform:     translate(-50%, -50%);
+  max-width:     40%;
   white-space:   nowrap;
   overflow:      hidden;
   text-overflow: ellipsis;
-  pointer-events: auto;
+  pointer-events: none;
 }
-body[data-os="windows"] .win-title { justify-content: flex-start; font-weight: 400; font-size: 13px; padding-left: 8px; }
+body[data-os="windows"] .win-title { font-weight: 400; font-size: 13px; padding-left: 8px; min-width: 0; }
+body[data-os="windows"] .win-title-text { position: static; transform: none; max-width: 100%; display: block; }
 
 .win-controls { display: flex; align-items: center; flex-shrink: 0; }
 .win-btn {

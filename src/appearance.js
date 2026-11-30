@@ -350,10 +350,16 @@ var BartlebyAppearance = (function() {
         bar.classList.add('win-titlebar');
 
         // A flexible, draggable title area between the app's own buttons.
+        // The text is centred on the whole window, not on that area (the
+        // buttons on each side differ in width), except in the Windows style,
+        // where it sits on the left (CSS).
         var title = document.createElement('div');
         title.className = 'win-title';
         title.setAttribute('data-tauri-drag-region', '');
-        title.textContent = opts.title || '';
+        var text = document.createElement('span');
+        text.className = 'win-title-text';
+        text.textContent = opts.title || '';
+        title.appendChild(text);
         var anchor = opts.titleAfter ? opts.titleAfter.nextSibling : bar.firstChild;
         bar.insertBefore(title, anchor);
 
