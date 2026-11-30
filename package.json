@@ -1,6 +1,6 @@
 {
   "name": "bartleby",
-  "version": "0.1.0-12",
+  "version": "0.1.0-13",
   "private": true,
   "scripts": {
     "dev": "tauri dev",
