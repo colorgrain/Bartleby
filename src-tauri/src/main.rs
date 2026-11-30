@@ -144,6 +144,7 @@ mod report_columns; // Columns of the CSV / PDF / HTML reports
 mod settings;      // User preferences: JSON persistence, defaults, typed fields
 mod sidecar;       // Resolves bundled sidecar binaries (mediainfo, ffmpeg) with PATH fallback
 mod verify_engine; // Checksum / MHL verification + post-verify MHL generation
+mod update_check;  // Asks GitHub whether a newer release is published (notification only)
 
 // Bring `Settings` into scope from the `settings` module.
 // We use it often enough that the full path `settings::Settings` would be noisy.
@@ -364,6 +365,7 @@ fn main() {
             save_log,
             get_home_dir,
             get_app_version,
+            check_for_update,
             get_volume_info,
             get_source_size,
             list_volumes,
@@ -1387,6 +1389,22 @@ fn set_window_theme(app: tauri::AppHandle, theme: String) {
 #[tauri::command]
 fn get_app_version() -> &'static str {
     VERSION
+}
+
+/// Asks GitHub whether a newer release than this one is published.
+/// `None` when up to date. The HTTP request blocks (up to 6 s when offline), so
+/// it runs on a blocking thread, never on the main thread.
+#[tauri::command]
+async fn check_for_update() -> Result<Option<update_check::UpdateInfo>, String> {
+    let res = tauri::async_runtime::spawn_blocking(|| update_check::check(VERSION))
+        .await
+        .map_err(|e| e.to_string())?;
+    match &res {
+        Ok(Some(u)) => log::info!("update check: {} available ({})", u.version, u.url),
+        Ok(None)    => log::info!("update check: {} is up to date", VERSION),
+        Err(e)      => log::info!("update check failed: {}", e),
+    }
+    res
 }
 
 /// Returns the user's home directory as a UTF-8 string, or an empty string if unavailable.

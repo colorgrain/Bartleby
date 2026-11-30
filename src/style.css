@@ -162,6 +162,22 @@ html { overflow: hidden; }
   flex-direction: column;
 }
 
+/* ── Update banner (newer release on GitHub) ─────────────────────────────── */
+#update-banner {
+  display:       flex;
+  align-items:   center;
+  gap:           14px;
+  padding:       8px var(--spacing);
+  background:    var(--card-bg);
+  border-bottom: 1px solid var(--separator);
+  font-size:     14px;
+}
+#update-text { flex: 1; min-width: 0; }
+#update-banner .action-btn { padding: 4px 14px; }
+
+.update-now-row { display: flex; align-items: center; gap: 12px; }
+#update-check-status { color: var(--text-dim); font-size: 13px; }
+
 /* ── Two-panel layout ─────────────────────────────────────────────────────── */
 #main-panels {
   display:    flex;

@@ -174,6 +174,13 @@
 
 <!-- ══ MAIN CONTENT ══════════════════════════════════════════════════════════ -->
 <main id="content">
+  <!-- Shown when GitHub has a newer release (update check at startup). -->
+  <div id="update-banner" class="hidden" role="status">
+    <span id="update-text"></span>
+    <button id="update-download" class="action-btn suggested">Download</button>
+    <button id="update-skip" class="flat-btn">Skip this version</button>
+    <button id="update-close" class="flat-btn" title="Remind me at the next launch">Later</button>
+  </div>
   <div id="main-panels">
 
     <!-- ── Side panel (retractable explorer + structure preview) ───────────── -->
@@ -434,6 +441,18 @@
             <p id="about-version"></p>
             <p id="about-desc">Multi-destination file copy with MD5 / XXH3 integrity<br/>verification and metadata reports.</p>
             <p id="about-licence">GNU General Public Licence v3</p>
+          </div>
+          <div class="modal-section-label">Updates</div>
+          <div class="card modal-card">
+            <label class="toggle-label">
+              <input type="checkbox" id="chk-updates">
+              <span class="toggle-track"><span class="toggle-thumb"></span></span>
+              <span title="Asks GitHub for a newer release when Bartleby starts. Nothing is downloaded.">Check for updates at startup</span>
+            </label>
+            <div class="update-now-row">
+              <button id="update-check-now" class="action-btn">Check now</button>
+              <span id="update-check-status"></span>
+            </div>
           </div>
         </div>
       </div>

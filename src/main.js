@@ -200,6 +200,7 @@ var defaultGenMhl   = false;
 var copyInProgress = false;
 function setCopyInProgress(active) {
     copyInProgress = active;
+    if (!active) showUpdateBanner();   // an update found during the copy
     setJobsLocked(active);
     copyIsPaused = false;
     copyBtn.classList.toggle('hidden', active);
@@ -485,7 +486,8 @@ function readAppearance() {
 }
 
 function readSettingsTabs() {
-    return { report: readReportFields(), structure: readStructureFields(), appearance: readAppearance() };
+    return { report: readReportFields(), structure: readStructureFields(), appearance: readAppearance(),
+             updates: document.getElementById('chk-updates').checked };
 }
 
 function settingsDirty() {
@@ -498,6 +500,8 @@ function settingsDirty() {
 menuBtn.addEventListener('click', function() {
     if (!currentSettings || !settingsOverlay.classList.contains('hidden')) return;
     populateReportFields(); populateStructureFields(); refreshAppearanceTab();
+    document.getElementById('chk-updates').checked = currentSettings.check_updates !== false;
+    document.getElementById('update-check-status').textContent = '';
     reportHistory.reset(); structureHistory.reset();
     settingsBefore = readSettingsTabs();
     settingsOverlay.classList.remove('hidden');
@@ -544,6 +548,7 @@ document.getElementById('settings-save').addEventListener('click', async functio
     currentSettings.folder_shoot_day  = document.getElementById('s-shoot-day').value.trim();
     currentSettings.folder_variables  = collectFolderVars();
     currentSettings.folder_presets    = collectStructPresets();
+    currentSettings.check_updates     = document.getElementById('chk-updates').checked;
     closeSettings();
     refreshPreviewSoon();
     await persistSettings();
@@ -3513,6 +3518,63 @@ async function refreshPreview() {
     if (refreshBtn) refreshBtn.addEventListener('click', refreshPreview);
 })();
 
+// ── Update check ──────────────────────────────────────────────────────────────
+// At startup (Settings → About → "Check for updates at startup") and on
+// "Check now", Rust asks GitHub for the latest published release. A newer one
+// shows a banner with a link to its page; nothing is downloaded. The banner
+// waits for the end of a running copy.
+
+var pendingUpdate = null;   // { version, url } of a newer release, not yet shown
+
+function showUpdateBanner() {
+    if (!pendingUpdate || copyInProgress) return;
+    document.getElementById('update-text').textContent =
+        'Bartleby ' + pendingUpdate.version + ' is available on GitHub.';
+    document.getElementById('update-banner').classList.remove('hidden');
+}
+
+function hideUpdateBanner() {
+    pendingUpdate = null;
+    document.getElementById('update-banner').classList.add('hidden');
+}
+
+// manual: "Check now" — shows the result in the About tab, and shows the
+// banner even for a version the user skipped.
+async function checkForUpdate(manual) {
+    var status = document.getElementById('update-check-status');
+    if (manual) status.textContent = 'Checking…';
+    try {
+        var info = await invoke('check_for_update');
+        if (!info) {
+            if (manual) status.textContent = 'Bartleby is up to date.';
+            return;
+        }
+        if (manual) status.textContent = 'Version ' + info.version + ' is available.';
+        if (!manual && info.version === currentSettings.update_skipped) return;
+        pendingUpdate = info;
+        showUpdateBanner();
+    } catch (e) {
+        // Offline on set is normal: silent at startup.
+        if (manual) status.textContent = 'Could not reach GitHub (' + e + ').';
+    }
+}
+
+document.getElementById('update-download').addEventListener('click', function() {
+    if (pendingUpdate) invoke('open_path', { path: pendingUpdate.url }).catch(function(e) {
+        console.error('open_path:', e);
+    });
+});
+document.getElementById('update-skip').addEventListener('click', function() {
+    if (!pendingUpdate) return;
+    currentSettings.update_skipped = pendingUpdate.version;
+    persistSettings();
+    hideUpdateBanner();
+});
+document.getElementById('update-close').addEventListener('click', hideUpdateBanner);
+document.getElementById('update-check-now').addEventListener('click', function() {
+    checkForUpdate(true);
+});
+
 // ── Initialisation ────────────────────────────────────────────────────────────
 
 document.addEventListener('DOMContentLoaded', async function() {
@@ -3523,4 +3585,8 @@ document.addEventListener('DOMContentLoaded', async function() {
     }).catch(function() {});
     await loadSettings();
     addJob(); // first (empty) job card
+    // A few seconds later, so the request never competes with startup.
+    if (currentSettings && currentSettings.check_updates !== false) {
+        setTimeout(function() { checkForUpdate(false); }, 3000);
+    }
 });

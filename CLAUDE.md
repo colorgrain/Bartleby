@@ -66,6 +66,7 @@ src-tauri/src/          ← Rust backend
   html_report.rs        ← Self-contained HTML report (inlined CSS + base64 thumbnails)
   sidecar.rs            ← Resolves bundled bartleby-ffmpeg / bartleby-mediainfo, PATH fallback
   settings.rs           ← Settings struct: JSON persistence via serde
+  update_check.rs       ← Asks GitHub for a newer release (banner only, no download)
 
 src-tauri/binaries/     ← Sidecar binaries (git-ignored, see download_sidecars.sh)
 src-tauri/capabilities/ ← default.json (main window), verifier.json (verifier window)
@@ -124,6 +125,10 @@ ffmpeg (video thumbnails, audio waveforms) and mediainfo (metadata) are bundled 
 ### Explorer (side panel)
 
 Lazy tree of volumes (`list_volumes`, `list_dir`). A click selects an entry (and expands a folder); the context menu and keys act on it: Open (`open_path`, Enter), Show in file manager (`reveal_path`: FileManager1 D-Bus on Linux, `open -R`, `explorer /select`), set as source / destination, New folder, Rename (`rename_path`, F2, inline, never overwrites), Copy path (Ctrl+C), Refresh (F5), Move to Trash (`trash_paths`, Del, `trash` crate, with confirmation). Rename and trash refuse volumes and run only when no copy or verification is running (`ensure_idle`).
+
+### Update check (`update_check.rs`)
+
+Notification only, nothing is downloaded. At startup (3 s after load, if `settings.check_updates`) and on Settings → About → "Check now", `check_for_update` asks `api.github.com/repos/colorgrain/Bartleby/releases/latest` (ureq, 6 s timeout, on a blocking thread). That endpoint ignores drafts and pre-releases, so a draft from the release workflow is announced only once published. Versions compare as `X.Y.Z` then the build number after the dash **as an integer** (`0.1.0-12` > `0.1.0-9`; not semver pre-release order); an unparsable tag never triggers a banner. A newer release shows `#update-banner` (Download → release page via `open_path`, Skip this version → `settings.update_skipped`, Later), held back while a copy runs. Offline errors are silent at startup and only logged. Live test: `cargo test update_check_live -- --ignored`.
 
 ### Settings (`settings.rs`)
 

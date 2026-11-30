@@ -403,6 +403,10 @@ rayon = "1"
 # This eliminates external file dependencies — the HTML is fully portable.
 base64 = "0.22"
 
+# ureq: small blocking HTTP client (rustls + webpki roots, no OpenSSL), used
+# only by update_check.rs to read the latest release from the GitHub API.
+ureq = "3"
+
 # ── libc: POSIX system call bindings (Linux and macOS only) ──────────────────
 #
 # Used in copy_engine.rs for `posix_fadvise()` — a POSIX syscall that gives

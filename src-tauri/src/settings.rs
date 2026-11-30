@@ -310,6 +310,13 @@ pub struct Settings {
     /// 1.0 = 100 %. Settings → Appearance → Interface size.
     pub ui_scale: f64,
 
+    /// Asks GitHub for a newer release at startup (Settings → About).
+    pub check_updates: bool,
+
+    /// Version the user chose to skip ("Skip this version"): no banner for it,
+    /// one for any later version.
+    pub update_skipped: String,
+
     // ── Folder-structure templates ────────────────────────────────────────────
     //
     // These fields drive the folder-template system: destinations can be built
@@ -422,6 +429,8 @@ impl Default for Settings {
             skin: default_skin().to_string(),
             custom_themes: Vec::new(),
             ui_scale: 1.0,
+            check_updates: true,
+            update_skipped: String::new(),
 
             // Folder-structure templates — empty/neutral defaults; opt-in feature.
             folder_var_date_format: "%Y-%m-%d".to_string(),
