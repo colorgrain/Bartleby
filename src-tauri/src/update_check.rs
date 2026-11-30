@@ -1,22 +1,38 @@
-//! Update check: asks GitHub for the latest published release and compares it
-//! with the running version. Notification only — nothing is downloaded.
+//! Update check: asks GitHub for the newest release and compares it with the
+//! running version. Notification only — nothing is downloaded.
 //!
-//! `/releases/latest` returns the newest release that is neither a draft nor a
-//! pre-release, so the drafts created by the release workflow stay invisible
-//! until they are published, and the sidecar release (`latest=false`) is never
-//! returned.
+//! ### Version scheme (semver)
+//! A dash marks a pre-release: `0.1.0-12` is the 12th beta before 0.1.0,
+//! `1.0.1-2` the 2nd release candidate before 1.0.1. Order:
+//! `0.1.0-9 < 0.1.0-12 < 1.0.0 < 1.0.1-1 < 1.0.1-2 < 1.0.1`.
+//! (Pre-release numbers are compared as numbers, so `-12` comes after `-9`.)
+//!
+//! ### Who is told about what
+//! - Running a stable version (no dash): only stable releases are announced, so
+//!   release candidates never reach regular users.
+//! - Running a pre-release (beta or candidate): pre-releases are announced too,
+//!   then the final version.
+//!
+//! The list comes from `/releases` (unauthenticated: never includes drafts, so
+//! a draft from the release workflow is announced only once published). Tags
+//! that are not of the form `X.Y.Z` or `X.Y.Z-N` are skipped: the sidecar
+//! release, and the old `v0.1.0-beta.1`, which semver would place after
+//! `0.1.0-12` (a word ranks above a number).
 
+use semver::Version;
 use serde::Serialize;
 use std::time::Duration;
 
-const API_URL: &str = "https://api.github.com/repos/colorgrain/Bartleby/releases/latest";
+const API_URL: &str = "https://api.github.com/repos/colorgrain/Bartleby/releases?per_page=30";
 const RELEASES_URL: &str = "https://github.com/colorgrain/Bartleby/releases/";
 
 /// A newer release than the running one.
 #[derive(Serialize)]
 pub struct UpdateInfo {
-    /// Version without the leading `v`, e.g. `0.1.0-13`.
+    /// Version without the leading `v`, e.g. `1.0.1` or `1.0.1-2`.
     pub version: String,
+    /// True for a beta / release candidate (version with a dash).
+    pub prerelease: bool,
     /// Release page on GitHub (lists the installers of every platform).
     pub url: String,
 }
@@ -39,78 +55,78 @@ pub fn check(current: &str) -> Result<Option<UpdateInfo>, String> {
         .read_to_string()
         .map_err(|e| e.to_string())?;
     let json: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-    let tag = json["tag_name"].as_str().ok_or("no tag_name in the answer")?;
-    let latest = tag.trim_start_matches('v');
-    if !is_newer(latest, current) {
-        return Ok(None);
-    }
-    // Only a link inside the project's releases is opened.
-    let url = json["html_url"].as_str()
-        .filter(|u| u.starts_with(RELEASES_URL))
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("{}tag/{}", RELEASES_URL, tag));
-    Ok(Some(UpdateInfo { version: latest.to_string(), url }))
+    let list = json.as_array().ok_or("unexpected answer from GitHub")?;
+    let tags = list.iter()
+        .filter(|r| !r["draft"].as_bool().unwrap_or(false))
+        .filter_map(|r| r["tag_name"].as_str());
+    let current = Version::parse(current).map_err(|e| format!("version {}: {}", current, e))?;
+    Ok(newest(&current, tags).map(|(tag, v)| UpdateInfo {
+        version: v.to_string(),
+        prerelease: !v.pre.is_empty(),
+        url: format!("{}tag/{}", RELEASES_URL, tag),
+    }))
 }
 
-/// Splits `0.1.0-12` into `([0, 1, 0], 12)`. The number after the dash is a
-/// build number, not a semver pre-release: `0.1.0-12` comes after `0.1.0-9`,
-/// and a version without one counts as build 0. `None` if not of that form.
-fn parse(v: &str) -> Option<(Vec<u64>, u64)> {
-    let (base, build) = match v.split_once('-') {
-        Some((b, n)) => (b, n.parse().ok()?),
-        None => (v, 0),
-    };
-    let nums = base.split('.').map(|p| p.parse().ok()).collect::<Option<Vec<u64>>>()?;
-    if nums.is_empty() { return None; }
-    Some((nums, build))
-}
-
-/// True if `latest` is a strictly later version than `current`. A version that
-/// cannot be parsed is never newer (no notification rather than a wrong one).
-fn is_newer(latest: &str, current: &str) -> bool {
-    match (parse(latest), parse(current)) {
-        (Some((lb, ln)), Some((cb, cn))) => {
-            let len = lb.len().max(cb.len());
-            let pad = |v: &Vec<u64>| { let mut v = v.clone(); v.resize(len, 0); v };
-            (pad(&lb), ln) > (pad(&cb), cn)
-        }
-        _ => false,
-    }
+/// The newest of `tags` (`v1.0.1`, `v1.0.1-2`…) that is later than `current`
+/// and may be offered to it: a stable version only gets stable releases.
+fn newest<'a>(current: &Version, tags: impl Iterator<Item = &'a str>) -> Option<(&'a str, Version)> {
+    let wants_pre = !current.pre.is_empty();
+    tags.filter_map(|t| Version::parse(t.trim_start_matches('v')).ok().map(|v| (t, v)))
+        .filter(|(_, v)| v.build.is_empty()
+            && (v.pre.is_empty() || v.pre.as_str().bytes().all(|b| b.is_ascii_digit())))
+        .filter(|(_, v)| wants_pre || v.pre.is_empty())
+        .filter(|(_, v)| v > current)
+        .max_by(|a, b| a.1.cmp(&b.1))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::is_newer;
+    use super::*;
 
-    #[test]
-    fn build_numbers_compare_as_numbers() {
-        assert!(is_newer("0.1.0-13", "0.1.0-12"));
-        assert!(is_newer("0.1.0-12", "0.1.0-9"));   // text order would say no
-        assert!(!is_newer("0.1.0-9", "0.1.0-12"));
-        assert!(!is_newer("0.1.0-12", "0.1.0-12"));
+    fn offer(current: &str, tags: &[&str]) -> Option<String> {
+        newest(&Version::parse(current).unwrap(), tags.iter().copied()).map(|(_, v)| v.to_string())
     }
 
     #[test]
-    fn base_version_first() {
-        assert!(is_newer("0.2.0-1", "0.1.0-40"));
-        assert!(is_newer("1.0.0", "0.1.0-12"));
-        assert!(!is_newer("0.1.0-99", "0.2.0-1"));
-        assert!(is_newer("0.1.1", "0.1"));
+    fn version_order() {
+        let order = ["0.1.0-9", "0.1.0-12", "1.0.0", "1.0.1-1", "1.0.1-2", "1.0.1-10", "1.0.1", "1.1.0"];
+        for w in order.windows(2) {
+            assert!(Version::parse(w[0]).unwrap() < Version::parse(w[1]).unwrap(), "{} < {}", w[0], w[1]);
+        }
     }
 
     #[test]
-    fn unparsable_is_never_newer() {
-        assert!(!is_newer("nightly", "0.1.0-12"));
-        assert!(!is_newer("0.1.0-rc1", "0.1.0-12"));
-        assert!(!is_newer("0.1.0-13", "dev"));
+    fn betas_get_betas_then_stable() {
+        assert_eq!(offer("0.1.0-12", &["v0.1.0-13", "v0.1.0-12"]).as_deref(), Some("0.1.0-13"));
+        assert_eq!(offer("0.1.0-12", &["v1.0.0", "v0.1.0-13"]).as_deref(), Some("1.0.0"));
+        assert_eq!(offer("0.1.0-12", &["v0.1.0-12", "v0.1.0-9"]), None);
     }
 
-    /// Network: `cargo test update_check_live -- --ignored`.
+    #[test]
+    fn candidates_get_candidates_then_stable() {
+        assert_eq!(offer("1.0.1-1", &["v1.0.1-2", "v1.0.0"]).as_deref(), Some("1.0.1-2"));
+        assert_eq!(offer("1.0.1-2", &["v1.0.1", "v1.0.1-2"]).as_deref(), Some("1.0.1"));
+    }
+
+    #[test]
+    fn stable_never_gets_candidates() {
+        assert_eq!(offer("1.0.0", &["v1.0.1-1", "v1.0.1-2"]), None);
+        assert_eq!(offer("1.0.0", &["v1.0.2-1", "v1.0.1"]).as_deref(), Some("1.0.1"));
+    }
+
+    #[test]
+    fn non_version_tags_skipped() {
+        assert_eq!(offer("0.1.0-12", &["sidecars-ffmpeg-9.0.2-mediainfo-26.10", "nightly",
+                                        "binaries-v1", "v0.1.0-beta.1", "v0.1.0-rc.2"]), None);
+    }
+
+    /// Network: `cargo test update_check_live -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn update_check_live() {
-        let u = super::check("0.1.0-1").expect("request").expect("a newer release");
+        let u = check("0.1.0-1").expect("request").expect("a newer release");
         println!("{} {}", u.version, u.url);
-        assert!(super::check("99.0.0").expect("request").is_none());
+        assert!(!u.version.contains("beta"));
+        assert!(check("99.0.0").expect("request").is_none());
     }
 }

@@ -3529,7 +3529,8 @@ var pendingUpdate = null;   // { version, url } of a newer release, not yet show
 function showUpdateBanner() {
     if (!pendingUpdate || copyInProgress) return;
     document.getElementById('update-text').textContent =
-        'Bartleby ' + pendingUpdate.version + ' is available on GitHub.';
+        'Bartleby ' + pendingUpdate.version + (pendingUpdate.prerelease ? ' (pre-release)' : '')
+        + ' is available on GitHub.';
     document.getElementById('update-banner').classList.remove('hidden');
 }
 

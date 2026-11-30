@@ -407,6 +407,10 @@ base64 = "0.22"
 # only by update_check.rs to read the latest release from the GitHub API.
 ureq = "3"
 
+# semver: version order for the update check (0.1.0-9 < 0.1.0-12 < 0.1.0,
+# 1.0.1-1 < 1.0.1-2 < 1.0.1). Already a dependency of Tauri.
+semver = "1"
+
 # ── libc: POSIX system call bindings (Linux and macOS only) ──────────────────
 #
 # Used in copy_engine.rs for `posix_fadvise()` — a POSIX syscall that gives
