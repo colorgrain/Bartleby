@@ -966,6 +966,9 @@ fn start_copy(
                 // This can happen if the copy thread panicked. We emit a Done(false)
                 // so the UI resets to its idle state instead of spinning forever.
                 Err(_) => {
+                    let _ = win.emit("copy-log", LogPayload {
+                        line: "\n✖  Operation ended unexpectedly.\n".into(),
+                    });
                     let _ = win.emit("copy-done", DonePayload {
                         ok:      false,
                         summary: "Operation ended unexpectedly.".into(),

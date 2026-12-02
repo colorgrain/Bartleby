@@ -1436,7 +1436,8 @@ async function runJob(job) {
     return new Promise(async function(resolve) {
         var unlisten = await listen('copy-done', function(event) {
             unlisten();
-            resolve({ ok: event.payload.ok, summary: event.payload.summary });
+            // The engine has already written the summary to the log.
+            resolve({ ok: event.payload.ok, summary: event.payload.summary, logged: true });
         });
 
         try {
@@ -1463,7 +1464,7 @@ async function runJob(job) {
             });
         } catch(e) {
             unlisten();
-            resolve({ ok: false, summary: 'Error: ' + e });
+            resolve({ ok: false, summary: 'Error: ' + e, logged: false });
         }
     });
 }
@@ -1602,8 +1603,9 @@ async function launchCopy() {
         if (!result.ok) allOk = false;
         lastSummary = result.summary;
 
-        if (multi) {
-            appendLog((result.ok ? '✓ ' : '✗ ') + result.summary + '\n');
+        // Only a summary the engine did not log itself (start_copy refused).
+        if (!result.logged) {
+            appendLog('✖  ' + result.summary + '\n');
             logView.scrollTop = logView.scrollHeight;
         }
 
