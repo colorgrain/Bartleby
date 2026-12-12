@@ -412,6 +412,13 @@ ureq = "3"
 semver = "1"
 rust_xlsxwriter = "0.105"
 
+# Email at the end of a job (email.rs): SMTP with STARTTLS / TLS through the
+# platform TLS (OpenSSL on Linux, Schannel, Secure Transport).
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "hostname", "native-tls"] }
+# SMTP password in the system keyring (Secret Service, Keychain, Credential
+# Manager), never in settings.json. Secret Service through zbus (pure Rust).
+keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
+
 # ── libc: POSIX system call bindings (Linux and macOS only) ──────────────────
 #
 # Used in copy_engine.rs for `posix_fadvise()` — a POSIX syscall that gives

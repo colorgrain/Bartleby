@@ -146,6 +146,7 @@ mod sidecar;       // Resolves bundled sidecar binaries (mediainfo, ffmpeg) with
 mod verify_engine; // Checksum / MHL verification + post-verify MHL generation
 mod update_check;  // Asks GitHub whether a newer release is published (notification only)
 mod project;       // Projects (one per film): own settings + journal of every copy, Excel export
+mod email;         // Email at the end of a job: SMTP, attachments, outbox
 
 // Bring `Settings` into scope from the `settings` module.
 // We use it often enough that the full path `settings::Settings` would be noisy.
@@ -252,6 +253,10 @@ struct AppState {
     /// The open project, if any (see project.rs). Lock order: `settings`
     /// first, then `project`.
     project: Mutex<Option<OpenProject>>,
+
+    /// Jobs of the current run waiting for its single end-of-run email
+    /// (the queue's paper plane), sent by `email_batch("send")`.
+    email_batch: Mutex<Vec<email::Job>>,
 }
 
 /// A project while it is open. `settings` then holds the project's values of
@@ -361,6 +366,7 @@ fn main() {
             copy_running: Arc::new(AtomicBool::new(false)),
             verify_running: Arc::new(AtomicBool::new(false)),
             project: Mutex::new(None),
+            email_batch: Mutex::new(Vec::new()),
         })
 
         // Register all Tauri commands callable from JavaScript.
@@ -408,6 +414,11 @@ fn main() {
             get_project_state,
             export_project_journal,
             excel_sheet_kinds,
+            set_smtp_password,
+            has_smtp_password,
+            send_test_email,
+            email_outbox,
+            email_batch,
         ])
 
         // ── Application setup — runs once during initialisation ───────────────
@@ -861,6 +872,11 @@ struct StartCopyArgs {
     journal_label: String,
     #[serde(default)]
     journal_camera: String,
+    /// End-of-job email: `"send"` (the job's paper plane: its own email),
+    /// `"batch"` (the queue's paper plane: kept for the end-of-run email) or
+    /// `""` (none).
+    #[serde(default)]
+    email: String,
 }
 
 /// Launches the file transfer pipeline in two background threads and returns immediately.
@@ -968,10 +984,18 @@ fn start_copy(
     // ── Create communication channels ─────────────────────────────────────────
     // Channel 1: copy engine → forwarding thread (unbounded, async).
     // The copy engine can send as many messages as it wants without blocking.
-    // ── Project journal ───────────────────────────────────────────────────────
-    // With a project open, the job is written to its journal when it ends:
-    // the record is started here and completed by the forwarding thread.
-    let mut journal: Option<(PathBuf, project::JobRecord)> = state.project.lock().unwrap().as_ref().map(|p| {
+    // ── Project journal, email ────────────────────────────────────────────────
+    // The job's record is started here and completed by the forwarding thread:
+    // written to the project's journal (with a project open) and sent by email
+    // (when enabled).
+    let (journal_dir, project_name) = match state.project.lock().unwrap().as_ref() {
+        Some(p) => (Some(p.dir.clone()), p.name.clone()),
+        None => (None, settings_snapshot.project_title.clone()),
+    };
+    let email_mode = if !settings_snapshot.email_to.trim().is_empty()
+                     && (args.email == "send" || args.email == "batch") { args.email.clone() } else { String::new() };
+    let email_on = !email_mode.is_empty();
+    let mut record: Option<project::JobRecord> = (journal_dir.is_some() || email_on).then(|| {
         let src_name = src_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let destinations = dst_paths.iter()
             .map(|d| if args.copy_as_subfolder { d.join(&src_name) } else { d.clone() })
@@ -979,7 +1003,7 @@ fn start_copy(
             .collect();
         let label = if args.journal_label.trim().is_empty() { src_name.clone() }
                     else { args.journal_label.trim().to_string() };
-        (p.dir.clone(), project::JobRecord {
+        project::JobRecord {
             day: settings_snapshot.folder_shoot_day.clone(),
             started_at: project::now_local(),
             label,
@@ -990,9 +1014,10 @@ fn start_copy(
             location: args.location.clone(),
             note: args.comment.clone(),
             ..Default::default()
-        })
+        }
     });
-    let collect_meta = journal.is_some();
+    let collect_meta = record.is_some();
+    let mut email_settings = email_on.then(|| settings_snapshot.clone());
 
     let (tx, rx) = mpsc::channel::<copy_engine::Msg>();
     //  ──  ──
@@ -1125,8 +1150,20 @@ fn start_copy(
                 }
 
                 Ok(copy_engine::Msg::Done(ok, summary)) => {
-                    if let Some((dir, rec)) = journal.take() {
-                        write_journal(&win, &dir, rec, ok, &summary, stats.take());
+                    let reports = stats.as_ref().map(|s| s.reports.clone()).unwrap_or_default();
+                    let rec = record.take().and_then(|r| finish_record(r, ok, &summary, stats.take()));
+                    if let (Some(dir), Some(rec)) = (&journal_dir, &rec) {
+                        write_journal(&win, dir, rec);
+                    }
+                    if let (Some(es), Some(rec)) = (email_settings.take(), rec) {
+                        if rec.status != "cancelled" {
+                            if email_mode == "batch" {
+                                // Before "copy-done": JS asks for the run's email after its last job.
+                                win.state::<AppState>().email_batch.lock().unwrap().push((rec, reports));
+                            } else {
+                                send_email(win.clone(), es, project_name.clone(), vec![(rec, reports)]);
+                            }
+                        }
                     }
                     let _ = win.emit("copy-done", DonePayload { ok, summary });
                     break; // ← exits the loop; the thread function returns; thread ends
@@ -1171,8 +1208,10 @@ fn start_copy(
                     let _ = win.emit("copy-log", LogPayload {
                         line: "\n✖  Operation ended unexpectedly.\n".into(),
                     });
-                    if let Some((dir, rec)) = journal.take() {
-                        write_journal(&win, &dir, rec, false, "Operation ended unexpectedly.", stats.take());
+                    let rec = record.take()
+                        .and_then(|r| finish_record(r, false, "Operation ended unexpectedly.", stats.take()));
+                    if let (Some(dir), Some(rec)) = (&journal_dir, &rec) {
+                        write_journal(&win, dir, rec);
                     }
                     let _ = win.emit("copy-done", DonePayload {
                         ok:      false,
@@ -1204,10 +1243,12 @@ fn start_copy(
 /// Completes a job's journal record and appends it. A job cancelled before
 /// the end of the copy (at a prompt, or midway) is not written: its figures
 /// are unknown and it is normally run again.
-fn write_journal(win: &WebviewWindow, dir: &std::path::Path, mut rec: project::JobRecord,
-                 ok: bool, summary: &str, stats: Option<copy_engine::JobStats>) {
+/// Completes the job's record when it ends; `None` for a job cancelled
+/// before the end of the copy (it is neither journaled nor emailed).
+fn finish_record(mut rec: project::JobRecord, ok: bool, summary: &str,
+                 stats: Option<copy_engine::JobStats>) -> Option<project::JobRecord> {
     let cancelled = summary.contains("Cancelled.");
-    if cancelled && stats.is_none() { return; }
+    if cancelled && stats.is_none() { return None; }
     rec.finished_at = project::now_local();
     rec.summary = summary.trim_start_matches(|c: char| !c.is_alphanumeric()).to_string();
     rec.status = if ok { "ok" } else if cancelled { "cancelled" }
@@ -1221,7 +1262,11 @@ fn write_journal(win: &WebviewWindow, dir: &std::path::Path, mut rec: project::J
         if rec.camera.is_empty() { rec.camera = st.cameras.join(", "); }
         rec.reel = st.reels.join(", ");
     }
-    match project::append_record(dir, &rec) {
+    Some(rec)
+}
+
+fn write_journal(win: &WebviewWindow, dir: &std::path::Path, rec: &project::JobRecord) {
+    match project::append_record(dir, rec) {
         Ok(()) => { let _ = win.emit("journal-updated", ()); }
         Err(e) => {
             log::error!("journal: {}", e);
@@ -1230,6 +1275,112 @@ fn write_journal(win: &WebviewWindow, dir: &std::path::Path, mut rec: project::J
             });
         }
     }
+}
+
+/// Email lines come after the job's end, when JS no longer listens to
+/// "copy-log": they have their own event.
+fn email_log(win: &WebviewWindow, line: String) {
+    let _ = win.emit("email-log", LogPayload { line });
+}
+
+/// Sends an email (one job, or a whole run) on its own thread: SMTP can take
+/// seconds, and the copy's threads must never wait for it.
+fn send_email(win: WebviewWindow, s: settings::Settings, project: String, jobs: Vec<email::Job>) {
+    thread::spawn(move || {
+        match email::send_jobs(&s, &project, &jobs) {
+            Ok(email::Outcome::Sent) => {
+                email_log(&win, format!("✉  Email sent to {}\n", s.email_to.trim()));
+                // The way is open: send what was waiting.
+                let (sent, _, _) = email::flush_outbox(&s);
+                if sent > 0 { email_log(&win, format!("✉  {} earlier email(s) sent from the outbox\n", sent)); }
+            }
+            Ok(email::Outcome::Queued(e)) => {
+                log::warn!("email queued: {}", e);
+                email_log(&win, format!("△  Email not sent ({}) — kept in the outbox, sent again later\n", e));
+            }
+            Err(e) => {
+                log::error!("email: {}", e);
+                email_log(&win, format!("✖  Email not sent: {}\n", e));
+            }
+        }
+        let _ = win.emit("email-outbox", email::outbox_len());
+    });
+}
+
+/// The end-of-run email: `"clear"` at the start of a run, `"send"` after its
+/// last job (one email for every job of the run that ended, with all their
+/// reports; nothing when none did).
+#[tauri::command]
+fn email_batch(action: String, window: WebviewWindow, state: State<'_, AppState>) {
+    let jobs = std::mem::take(&mut *state.email_batch.lock().unwrap());
+    if action != "send" || jobs.is_empty() { return; }
+    let s = state.settings.lock().unwrap().clone();
+    let project = state.project.lock().unwrap().as_ref().map(|p| p.name.clone())
+        .unwrap_or_else(|| s.project_title.clone());
+    send_email(window, s, project, jobs);
+}
+
+/// Email settings as the Settings → Email tab sends them (not yet saved).
+#[derive(Deserialize)]
+struct EmailDraft {
+    smtp_host: String,
+    smtp_port: u16,
+    smtp_security: String,
+    smtp_user: String,
+    email_from: String,
+    email_to: String,
+}
+
+impl EmailDraft {
+    fn apply(self, mut s: settings::Settings) -> settings::Settings {
+        s.smtp_host = self.smtp_host;
+        s.smtp_port = self.smtp_port;
+        s.smtp_security = self.smtp_security;
+        s.smtp_user = self.smtp_user;
+        s.email_from = self.email_from;
+        s.email_to = self.email_to;
+        s
+    }
+}
+
+/// Saves the SMTP password in the system keyring ("" removes it).
+#[tauri::command]
+async fn set_smtp_password(draft: EmailDraft, password: String, state: State<'_, AppState>) -> Result<(), String> {
+    let s = draft.apply(state.settings.lock().unwrap().clone());
+    tauri::async_runtime::spawn_blocking(move || email::set_password(&s, &password))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn has_smtp_password(draft: EmailDraft, state: State<'_, AppState>) -> Result<bool, String> {
+    let s = draft.apply(state.settings.lock().unwrap().clone());
+    tauri::async_runtime::spawn_blocking(move || email::has_password(&s))
+        .await.map_err(|e| e.to_string())
+}
+
+/// Sends a test email with the settings being edited.
+#[tauri::command]
+async fn send_test_email(draft: EmailDraft, password: String, state: State<'_, AppState>) -> Result<(), String> {
+    let s = draft.apply(state.settings.lock().unwrap().clone());
+    tauri::async_runtime::spawn_blocking(move || email::send_test(&s, Some(&password)))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[derive(Serialize)]
+struct OutboxState { sent: usize, waiting: usize, error: String }
+
+/// Emails waiting in the outbox; with `send`, tries to send them first.
+#[tauri::command]
+async fn email_outbox(send: bool, state: State<'_, AppState>) -> Result<OutboxState, String> {
+    let s = state.settings.lock().unwrap().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if send && email::outbox_len() > 0 {
+            let (sent, waiting, error) = email::flush_outbox(&s);
+            OutboxState { sent, waiting, error }
+        } else {
+            OutboxState { sent: 0, waiting: email::outbox_len(), error: String::new() }
+        }
+    }).await.map_err(|e| e.to_string())
 }
 
 /// copy engine: sends Msg::NonEmptyDest(…) → blocks on reply_rx.recv()

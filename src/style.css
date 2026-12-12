@@ -1957,3 +1957,26 @@ body[data-os="macos"]   .win-btn { width: 13px; height: 13px; }
 #right-resizer::after { background: transparent; border-radius: 1px; }
 #left-resizer::after  { left: 2px; }
 #right-resizer::after { right: 2px; }
+
+/* ── Settings → Email ─────────────────────────────────────────────────────── */
+.em-attach { display: flex; align-items: center; gap: 10px; }
+.em-attach-list { display: flex; flex-wrap: wrap; flex: 1; gap: 6px 18px; }
+.em-sec { display: flex; gap: 8px; flex: 1; min-width: 0; }
+.em-sec select { flex: 1; min-width: 0; }
+.em-sec input { width: 90px; flex: none; }
+.em-mb { display: flex; align-items: center; gap: 8px; }
+.em-mb input { width: 80px; }
+#em-test-status.err, #em-outbox-status.err { color: var(--error); }
+#em-test-status.ok { color: var(--success); }
+#stab-email .update-now-row { align-items: center; }
+#stab-email .update-now-row .action-btn { white-space: nowrap; flex-shrink: 0; }
+#stab-email .update-now-row span { flex: 1; min-width: 0; }
+
+/* Paper planes: email when a job ends (job header) / when the queue is done
+   (beside Copy). Accent when checked; greyed job planes while the queue's is. */
+.email-plane { color: var(--text-dim); }
+.email-plane:hover:not(:disabled) { color: var(--text); }
+.email-plane.on, .email-plane.on:hover { color: var(--accent); }
+.email-plane.muted { opacity: 0.3; }
+.email-plane:disabled { cursor: default; }
+#queue-email-btn { width: 38px; height: 38px; }

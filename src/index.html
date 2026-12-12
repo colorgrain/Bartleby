@@ -18,6 +18,10 @@
       fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/>
   </symbol>
 
+  <symbol id="ico-plane" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M22 3.5L2 9l6 3.8zM8 12.8l1.2 7 4.3-3.4"/>
+    <path d="M22 3.5L10.8 14.6l6.9 5.2z"/>
+  </symbol>
   <symbol id="ico-close" viewBox="0 0 24 24">
     <path d="M5 5l14 14M19 5L5 19"
       stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
@@ -229,6 +233,9 @@
 
       <div id="btn-row">
         <button id="copy-btn" class="action-btn suggested">Copy</button>
+        <button id="queue-email-btn" class="icon-btn email-plane" title="Email when the whole queue is done">
+          <svg width="20" height="20"><use href="#ico-plane"/></svg>
+        </button>
         <button id="pause-btn" class="action-btn transport-btn hidden" title="Pause transfer">
           <svg width="18" height="18"><use href="#ico-pause"/></svg>
         </button>
@@ -259,6 +266,7 @@
       <button class="settings-tab-btn active" data-tab="appearance">Appearance</button>
       <button class="settings-tab-btn" data-tab="report">Report tweaks</button>
       <button class="settings-tab-btn" data-tab="structure">Variables</button>
+      <button class="settings-tab-btn" data-tab="email">Email</button>
       <button class="settings-tab-btn" data-tab="about">About</button>
     </div>
 
@@ -440,6 +448,81 @@
             <div id="s-preset-list" class="struct-preset-list"></div>
             <button class="flat-btn" id="s-preset-add" type="button">+ Add preset</button>
             <div class="struct-hint">Use %date, %day, %project or any custom %variable — and #presetName to embed another preset.</div>
+          </div>
+
+        </div>
+      </div>
+
+      <!-- ── Email tab ───────────────────────────────────────────────────── -->
+      <div class="settings-panel hidden" id="stab-email">
+        <div class="tab-scroll-card">
+
+          <div class="modal-section-label">Recipients and attachments</div>
+          <div class="card modal-card">
+            <div class="struct-hint">Click the paper plane on a job for an email when that job ends, or the one beside Copy for a single email when the whole queue is done (job planes are then greyed).</div>
+            <label class="struct-field">
+              <span class="struct-field-label">To</span>
+              <input class="modal-input" id="em-to" type="text" spellcheck="false" placeholder="prod@film.com, lab@post.com" />
+            </label>
+            <div class="em-attach">
+              <span class="struct-field-label">Attach</span>
+              <span class="em-attach-list">
+              <label class="toggle-label"><input type="checkbox" id="em-att-checksum"><span class="toggle-track"><span class="toggle-thumb"></span></span><span>Checksum file</span></label>
+              <label class="toggle-label"><input type="checkbox" id="em-att-pdf"><span class="toggle-track"><span class="toggle-thumb"></span></span><span>PDF</span></label>
+              <label class="toggle-label"><input type="checkbox" id="em-att-csv"><span class="toggle-track"><span class="toggle-thumb"></span></span><span>CSV</span></label>
+              <label class="toggle-label"><input type="checkbox" id="em-att-html"><span class="toggle-track"><span class="toggle-thumb"></span></span><span>HTML</span></label>
+              </span>
+            </div>
+            <label class="struct-field">
+              <span class="struct-field-label">Attachments up to</span>
+              <span class="em-mb"><input class="modal-input" id="em-max-mb" type="number" min="1" max="100" step="1" /> MB</span>
+            </label>
+            <div class="struct-hint">Only the reports the job writes can be attached (Report tweaks / job toggles). Above the limit, files are listed with their path instead. Kept in the project when one is open.</div>
+          </div>
+
+          <div class="modal-section-label">Server (SMTP)</div>
+          <div class="card modal-card">
+            <label class="struct-field">
+              <span class="struct-field-label">Server</span>
+              <input class="modal-input" id="em-host" type="text" spellcheck="false" placeholder="smtp.example.com" />
+            </label>
+            <label class="struct-field">
+              <span class="struct-field-label">Security · port</span>
+              <span class="em-sec">
+                <select id="em-security" class="modal-input job-hash-select">
+                  <option value="starttls">STARTTLS</option>
+                  <option value="tls">TLS</option>
+                  <option value="none">None (unencrypted)</option>
+                </select>
+                <input class="modal-input" id="em-port" type="number" min="1" max="65535" />
+              </span>
+            </label>
+            <label class="struct-field">
+              <span class="struct-field-label">User</span>
+              <input class="modal-input" id="em-user" type="text" spellcheck="false" autocomplete="off" placeholder="dit@example.com" />
+            </label>
+            <label class="struct-field">
+              <span class="struct-field-label">Password</span>
+              <input class="modal-input" id="em-pass" type="password" autocomplete="new-password" />
+            </label>
+            <label class="struct-field">
+              <span class="struct-field-label">From</span>
+              <input class="modal-input" id="em-from" type="text" spellcheck="false" placeholder="Same as user" />
+            </label>
+            <div class="struct-hint">The password is kept in the system keyring, not in Bartleby's settings. With Gmail, iCloud or Outlook, use an app password.</div>
+            <div class="update-now-row">
+              <button id="em-test" class="action-btn">Send a test email</button>
+              <span id="em-test-status"></span>
+            </div>
+          </div>
+
+          <div class="modal-section-label">Outbox</div>
+          <div class="card modal-card">
+            <div class="update-now-row">
+              <span id="em-outbox-status">No email waiting.</span>
+              <button id="em-outbox-send" class="action-btn hidden">Send now</button>
+            </div>
+            <div class="struct-hint">An email that could not be sent (no network, server down) waits here and is sent again at the next start or after the next email.</div>
           </div>
 
         </div>

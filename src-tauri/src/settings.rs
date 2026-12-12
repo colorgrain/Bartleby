@@ -383,6 +383,26 @@ pub struct Settings {
     /// Sheets of the journal's Excel export (see project.rs). Empty = one
     /// "Journal" sheet with the default columns.
     #[serde(default)] pub excel_sheets: Vec<ExcelSheet>,
+
+    // ── Email at the end of a job (email.rs) ──────────────────────────────────
+    // Server (global). The password is in the system keyring.
+    pub smtp_host:     String,
+    pub smtp_port:     u16,
+    /// `"starttls"` (port 587), `"tls"` (465) or `"none"`.
+    pub smtp_security: String,
+    pub smtp_user:     String,
+    /// Sender address; empty = `smtp_user`.
+    pub email_from:    String,
+    // Per project: to whom, what to attach. Which jobs send an email is
+    // chosen with the paper planes (job cards, queue), not stored.
+    /// Addresses separated by commas.
+    pub email_to:              String,
+    pub email_attach_checksum: bool,
+    pub email_attach_pdf:      bool,
+    pub email_attach_csv:      bool,
+    pub email_attach_html:     bool,
+    /// Attachments above this total (MB) are left out and listed instead.
+    pub email_max_mb:          u32,
 }
 
 // ── Default values ────────────────────────────────────────────────────────────
@@ -460,6 +480,17 @@ impl Default for Settings {
             last_project:           String::new(),
             project_prompt:         true,
             excel_sheets:           Vec::new(),
+            smtp_host:              String::new(),
+            smtp_port:              587,
+            smtp_security:          "starttls".into(),
+            smtp_user:              String::new(),
+            email_from:             String::new(),
+            email_to:               String::new(),
+            email_attach_checksum:  true,
+            email_attach_pdf:       true,
+            email_attach_csv:       true,
+            email_attach_html:      false,
+            email_max_mb:           20,
             folder_variables:       Vec::new(),
             folder_presets:         Vec::new(),
             checksum_name_template: String::new(),

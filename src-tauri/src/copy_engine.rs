@@ -372,6 +372,8 @@ pub struct JobStats {
     pub reels: Vec<String>,
     /// Copy, flush and verification errors.
     pub errors: u64,
+    /// Checksum file and reports written (one destination's copies).
+    pub reports: Vec<PathBuf>,
 }
 
 /// `"01:32:07"` or `"03:45"` (metadata::FileMeta::duration) → seconds.
@@ -1189,17 +1191,18 @@ pub fn run(
 
     // ── Copy-only path ────────────────────────────────────────────────────────
     let (clips, footage_secs, cameras, reels) = clip_stats(&copied, &meta_entries, have_meta);
-    let job_stats = |errors: usize| JobStats {
+    let job_stats = |errors: usize, reports: Vec<PathBuf>| JobStats {
         files: copied.len() as u64,
         bytes: copied_sizes.iter().sum(),
         clips, footage_secs, cameras: cameras.clone(), reels: reels.clone(),
         errors: errors as u64,
+        reports,
     };
 
     if !verify {
         let no_hashes: Vec<(FileHashes, Vec<bool>)> =
             copied_dst_ok.iter().map(|ok| (FileHashes::default(), ok.clone())).collect();
-        generate_reports(&tx, &destinations, &src_name, copy_as_subfolder, &src, total_bytes,
+        let reports = generate_reports(&tx, &destinations, &src_name, copy_as_subfolder, &src, total_bytes,
                          &meta_entries, &no_hashes,
                          hash_algo, gen_csv, gen_pdf, gen_html, gen_mhl, false,
                          &comment, &mhl_comment, &location,
@@ -1209,7 +1212,7 @@ pub fn run(
         log_failed_copies(&tx, &copy_failed, flush_errors);
         let _ = tx.send(Msg::Progress(1.0, "Done".into(), None));
         let total_errors = copy_errors + flush_errors;
-        let _ = tx.send(Msg::Stats(job_stats(total_errors)));
+        let _ = tx.send(Msg::Stats(job_stats(total_errors, reports)));
         if total_errors == 0 {
             let summary = format!("✓  {} file(s) copied to {} destination(s) — no verification",
                 copied.len(), destinations.len());
@@ -1405,7 +1408,7 @@ pub fn run(
     log(&tx, &format!("\n── Phase 2 complete {} ─────────────────────\n", ts(&start)));
 
     // ── Phase 3: reports ──────────────────────────────────────────────────────
-    generate_reports(&tx, &destinations, &src_name, copy_as_subfolder, &src, total_bytes,
+    let reports = generate_reports(&tx, &destinations, &src_name, copy_as_subfolder, &src, total_bytes,
                      &meta_entries, &results,
                      hash_algo, gen_csv, gen_pdf, gen_html, gen_mhl, true,
                      &comment, &mhl_comment, &location,
@@ -1430,7 +1433,7 @@ pub fn run(
 
     let total_errors = copy_errors + flush_errors + verify_errors;
     let _ = tx.send(Msg::Progress(1.0, "Done".into(), None));
-    let _ = tx.send(Msg::Stats(job_stats(total_errors)));
+    let _ = tx.send(Msg::Stats(job_stats(total_errors, reports)));
     let hash_label = if verify {
         format!(" — {} verified", hash_algo.log_name())
     } else {
@@ -2356,8 +2359,10 @@ fn generate_reports(
     report_name_override:   &str,
     report_subfolder:       &str,
     settings:     &Settings,
-) {
+) -> Vec<PathBuf> {
     let _ = tx.send(Msg::Progress(0.98, "Generating reports…".into(), None));
+    // Checksum file and reports written, per destination (email attachments).
+    let mut written: Vec<(usize, PathBuf)> = Vec::new();
     let col_label = hash_algo.col_label();
 
     // Timestamp shared across all report files generated in this operation (UTC).
@@ -2441,7 +2446,7 @@ fn generate_reports(
                 checksum_dir.join(format!("{}_{}.{}", checksum_label, cs_ts, ext))
             };
             match write_checksum(&p, meta_entries, hashes, &path_prefix, hash_algo) {
-                Ok(_)  => log(tx, &format!("◈  {} : {}\n", col_label, p.display())),
+                Ok(_)  => { log(tx, &format!("◈  {} : {}\n", col_label, p.display())); written.push((dst_idx, p.clone())); }
                 Err(e) => log(tx, &format!("✖  {} sidecar error: {}\n", col_label, e)),
             }
         }
@@ -2488,8 +2493,11 @@ fn generate_reports(
                     .collect();
             match metadata::write_csv(report_dir, report_label, rpt_ts, src, total_bytes, destinations,
                                       &csv_entries, settings, col_label, comment, location) {
-                Ok(_)  => log(tx, &format!("◈  CSV : {}\n",
-                    report_dir.join(if rpt_ts.is_empty() { format!("{}.csv", report_label) } else { format!("{}_{}.csv", report_label, rpt_ts) }).display())),
+                Ok(_)  => {
+                    let p = report_dir.join(if rpt_ts.is_empty() { format!("{}.csv", report_label) } else { format!("{}_{}.csv", report_label, rpt_ts) });
+                    log(tx, &format!("◈  CSV : {}\n", p.display()));
+                    written.push((dst_idx, p));
+                }
                 Err(e) => log(tx, &format!("✖  CSV error: {}\n", e)),
             }
         }
@@ -2511,7 +2519,11 @@ fn generate_reports(
                 .find(|(k, l, st, _)| *k == kind && l == report_label && *st == status_key)
             {
                 match fs::copy(prev, &target) {
-                    Ok(_) => { log(tx, &format!("◈  {}: {} (same report as {})\n", label, target.display(), prev.display())); continue; }
+                    Ok(_) => {
+                        log(tx, &format!("◈  {}: {} (same report as {})\n", label, target.display(), prev.display()));
+                        written.push((dst_idx, target));
+                        continue;
+                    }
                     Err(e) => log(tx, &format!("△  could not copy {} ({}), generating it again\n", prev.display(), e)),
                 }
             }
@@ -2532,12 +2544,17 @@ fn generate_reports(
             match res {
                 Ok(_)  => {
                     log(tx, &format!("◈  {}: {}\n", label, target.display()));
+                    written.push((dst_idx, target.clone()));
                     generated.push((kind, report_label.to_string(), status_key.clone(), target));
                 }
                 Err(e) => log(tx, &format!("✖  {} error: {}\n", label.trim(), e)),
             }
         }
     }
+    // The files of the first destination that has any (they are the same
+    // reports on every destination).
+    let first = written.iter().map(|(i, _)| *i).min();
+    written.into_iter().filter(|(i, _)| Some(*i) == first).map(|(_, p)| p).collect()
 }
 
 // ── Conflict rename helper ────────────────────────────────────────────────────

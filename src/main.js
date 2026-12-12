@@ -202,6 +202,7 @@ function setCopyInProgress(active) {
     copyInProgress = active;
     if (!active) showUpdateBanner();   // an update found during the copy
     setJobsLocked(active);
+    refreshEmailButtons();
     copyIsPaused = false;
     copyBtn.classList.toggle('hidden', active);
     pauseBtn.classList.toggle('hidden', !active);
@@ -265,6 +266,7 @@ var currentSettings = null;
 async function loadSettings() {
     try {
         currentSettings = await invoke('get_settings');
+        refreshEmailButtons();   // the email mode may differ in this project
 
         // Derive hash algorithm — handle old settings that stored gen_md5/gen_xxh booleans.
         var algo = currentSettings.hash_algo;
@@ -296,6 +298,7 @@ async function loadSettings() {
 }
 
 async function persistSettings() {
+    refreshEmailButtons();
     try {
         await invoke('save_settings', { newSettings: currentSettings });
     } catch(e) {
@@ -487,7 +490,7 @@ function readAppearance() {
 
 function readSettingsTabs() {
     return { report: readReportFields(), structure: readStructureFields(), appearance: readAppearance(),
-             updates: document.getElementById('chk-updates').checked };
+             updates: document.getElementById('chk-updates').checked, email: readEmailFields() };
 }
 
 function settingsDirty() {
@@ -499,7 +502,7 @@ function settingsDirty() {
 // Hamburger → open settings.
 menuBtn.addEventListener('click', function() {
     if (!currentSettings || !settingsOverlay.classList.contains('hidden')) return;
-    populateReportFields(); populateStructureFields(); refreshAppearanceTab();
+    populateReportFields(); populateStructureFields(); refreshAppearanceTab(); populateEmailFields();
     document.getElementById('chk-updates').checked = currentSettings.check_updates !== false;
     document.getElementById('update-check-status').textContent = '';
     reportHistory.reset(); structureHistory.reset();
@@ -549,6 +552,7 @@ document.getElementById('settings-save').addEventListener('click', async functio
     currentSettings.folder_variables  = collectFolderVars();
     currentSettings.folder_presets    = collectStructPresets();
     currentSettings.check_updates     = document.getElementById('chk-updates').checked;
+    await saveEmailFields();
     closeSettings();
     refreshPreviewSoon();
     await persistSettings();
@@ -1073,6 +1077,18 @@ function addJob() {
     statusBadge.className = 'job-status-badge';
     statusBadge.title = 'Job status — right-click the job to reset it';
 
+    var emailBtn = document.createElement('button');
+    emailBtn.className = 'job-structure-btn job-email-btn email-plane';
+    emailBtn.innerHTML = '<svg><use href="#ico-plane"/></svg>';
+    emailBtn.addEventListener('click', async function(e) {
+        e.stopPropagation();
+        if (copyInProgress || queueEmail) return;
+        var on = jobCard.dataset.email !== '1';
+        if (on && !(await emailToggleAllowed())) return;
+        if (on) jobCard.dataset.email = '1'; else delete jobCard.dataset.email;
+        refreshEmailButtons();
+    });
+
     headerRow.appendChild(label);
     headerRow.appendChild(statusBadge);
     headerRow.appendChild(removeJobBtn);
@@ -1282,11 +1298,12 @@ function addJob() {
         openReportSettingsPopup(jobCard);
     });
 
-    // Trailing group after the MHL toggle: template / structure / note / report-settings.
+    // Trailing group after the MHL toggle: template / structure / note / report-settings / email.
     jobOptsRow.appendChild(templateInput);
     jobOptsRow.appendChild(structureBtn);
     jobOptsRow.appendChild(commentBtn);
     jobOptsRow.appendChild(reportSettingsBtn);
+    jobOptsRow.appendChild(emailBtn);
 
     card.appendChild(jobOptsRow);
 
@@ -1313,6 +1330,7 @@ function addJob() {
     jobCard.appendChild(jobProgress);
 
     jobsContainer.appendChild(jobCard);
+    refreshEmailButtons();
     addDestRowToJob(destListEl);
     renumberJobs();
 
@@ -1370,6 +1388,7 @@ function getJobs() {
             reportName:       card.dataset.reportName       || '',
             reportSubfolder:  card.dataset.reportSubfolder  || '',
             columns:          jobColumns(card) || defaultColumns(),
+            emailMarked:      card.dataset.email === '1',
         });
     });
     return result;
@@ -1467,6 +1486,7 @@ async function runJob(job) {
                     report_columns:    job.columns || null,
                     journal_label:     job.name || '',
                     journal_camera:    (job.jobvars && (job.jobvars.camera || job.jobvars.cam)) || '',
+                    email:             jobEmailMode(job),
                 }
             });
         } catch(e) {
@@ -1565,6 +1585,7 @@ async function launchCopy() {
     });
 
     await registerListeners();
+    invoke('email_batch', { action: 'clear' }).catch(function() {});
 
     var allOk       = true;
     var lastSummary = '';
@@ -1621,6 +1642,8 @@ async function launchCopy() {
 
     userCancelledQueue = false;
     currentJobPrefix   = '';
+    // The queue's paper plane: one email for every job that ended.
+    invoke('email_batch', { action: 'send' }).catch(function() {});
     unlisteners.forEach(function(fn) { fn(); });
     unlisteners = [];
 
@@ -2386,6 +2409,185 @@ document.addEventListener('keydown', function(e) {
     e.stopImmediatePropagation();
     closeExcelSheets();
 }, true);
+
+// ── Settings → Email ──────────────────────────────────────────────────────────
+// Server fields are global; "when a copy ends" fields are project-scoped (see
+// project.rs). The password goes to the system keyring on Save, never to
+// settings.json; the test email uses the typed one without saving it.
+var EMAIL_TOGGLES = { 'em-att-checksum': 'email_attach_checksum',
+    'em-att-pdf': 'email_attach_pdf', 'em-att-csv': 'email_attach_csv', 'em-att-html': 'email_attach_html' };
+var EMAIL_TEXTS = { 'em-to': 'email_to', 'em-host': 'smtp_host', 'em-user': 'smtp_user', 'em-from': 'email_from' };
+var EMAIL_PORTS = { starttls: 587, tls: 465, none: 25 };
+
+function populateEmailFields() {
+    var s = currentSettings;
+    Object.keys(EMAIL_TOGGLES).forEach(function(id) { document.getElementById(id).checked = !!s[EMAIL_TOGGLES[id]]; });
+    Object.keys(EMAIL_TEXTS).forEach(function(id) { document.getElementById(id).value = s[EMAIL_TEXTS[id]] || ''; });
+    document.getElementById('em-security').value = s.smtp_security || 'starttls';
+    document.getElementById('em-port').value = s.smtp_port || 587;
+    document.getElementById('em-max-mb').value = s.email_max_mb || 20;
+    document.getElementById('em-pass').value = '';
+    document.getElementById('em-test-status').textContent = '';
+    document.getElementById('em-test-status').className = '';
+    refreshPasswordHint();
+    refreshOutbox(false);
+}
+
+function readEmailFields() {
+    var out = {};
+    Object.keys(EMAIL_TOGGLES).forEach(function(id) { out[EMAIL_TOGGLES[id]] = document.getElementById(id).checked; });
+    Object.keys(EMAIL_TEXTS).forEach(function(id) { out[EMAIL_TEXTS[id]] = document.getElementById(id).value.trim(); });
+    out.smtp_security = document.getElementById('em-security').value;
+    out.smtp_port = Math.min(65535, Math.max(1, parseInt(document.getElementById('em-port').value, 10) || 587));
+    out.email_max_mb = Math.min(100, Math.max(1, parseInt(document.getElementById('em-max-mb').value, 10) || 20));
+    out.password = document.getElementById('em-pass').value;   // not a setting: dirty check only
+    return out;
+}
+
+function emailDraft(f) {
+    // A struct argument: serde reads its fields as named in Rust (snake_case).
+    return { smtp_host: f.smtp_host, smtp_port: f.smtp_port, smtp_security: f.smtp_security,
+             smtp_user: f.smtp_user, email_from: f.email_from, email_to: f.email_to };
+}
+
+function refreshPasswordHint() {
+    var f = readEmailFields(), el = document.getElementById('em-pass');
+    if (!f.smtp_host || !f.smtp_user) { el.placeholder = ''; return; }
+    invoke('has_smtp_password', { draft: emailDraft(f) }).then(function(has) {
+        el.placeholder = has ? '•••••••• (saved — type to change)' : 'Not saved';
+    }).catch(function() { el.placeholder = 'System keyring unavailable'; });
+}
+
+function refreshOutbox(send) {
+    var st = document.getElementById('em-outbox-status'), btn = document.getElementById('em-outbox-send');
+    return invoke('email_outbox', { send: !!send }).then(function(r) {
+        st.className = r.error ? 'err' : '';
+        st.textContent = r.waiting
+            ? r.waiting + ' email(s) waiting' + (r.error ? ' — ' + r.error : '.')
+            : (r.sent ? r.sent + ' email(s) sent. No email waiting.' : 'No email waiting.');
+        btn.classList.toggle('hidden', !r.waiting);
+        return r;
+    }).catch(function(e) { st.className = 'err'; st.textContent = String(e); });
+}
+
+// Saves the email settings into currentSettings (on Settings → Save), and the
+// password into the keyring when one was typed.
+async function saveEmailFields() {
+    var f = readEmailFields(), pw = f.password;
+    delete f.password;
+    Object.assign(currentSettings, f);
+    if (pw) {
+        try { await invoke('set_smtp_password', { draft: emailDraft(f), password: pw }); }
+        catch (e) { await showChoice('Password not saved', String(e), [{ label: 'OK', value: 'ok', kind: 'suggested' }]); }
+    }
+}
+
+// Paper planes: one on each job card (an email when that job ends) and one
+// beside Copy (a single email when the whole queue is done). The queue's
+// plane greys the job planes, which keep their state for when it is off.
+// Nothing is checked = no email. Not saved: chosen for each run.
+var queueEmail = false;
+var queueEmailBtn = document.getElementById('queue-email-btn');
+
+function emailReady() {
+    var s = currentSettings || {};
+    return !!((s.email_to || '').trim() && (s.smtp_host || '').trim());
+}
+
+function refreshEmailButtons() {
+    queueEmailBtn.classList.toggle('on', queueEmail);
+    queueEmailBtn.disabled = copyInProgress;
+    queueEmailBtn.title = queueEmail ? 'A single email is sent when the whole queue is done — click to cancel'
+                                     : 'Email when the whole queue is done';
+    jobsContainer.querySelectorAll('.job-group').forEach(function(card) {
+        var b = card.querySelector('.job-email-btn');
+        if (!b) return;
+        var on = card.dataset.email === '1';
+        b.classList.toggle('on', on && !queueEmail);
+        b.classList.toggle('muted', queueEmail);
+        b.disabled = queueEmail || copyInProgress;
+        b.title = queueEmail ? 'The queue sends a single email (paper plane beside Copy)'
+                : on ? 'An email is sent when this job ends — click to cancel'
+                     : 'Email when this job ends';
+    });
+}
+
+// A plane needs recipients and a server: offer to set them up.
+async function emailToggleAllowed() {
+    if (emailReady()) return true;
+    var go = await showChoice('Email is not set up',
+        'Add recipients and an SMTP server in Settings → Email first.', [
+            { label: 'Cancel', value: null },
+            { label: 'Open Settings', value: 'open', kind: 'suggested' },
+        ]);
+    if (go === 'open') {
+        menuBtn.click();
+        document.querySelector('.settings-tab-btn[data-tab="email"]').click();
+    }
+    return false;
+}
+
+queueEmailBtn.addEventListener('click', async function() {
+    if (copyInProgress) return;
+    if (!queueEmail && !(await emailToggleAllowed())) return;
+    queueEmail = !queueEmail;
+    refreshEmailButtons();
+});
+
+// What the engine does with a job's email: kept for the queue's single
+// email, the job's own, or none.
+function jobEmailMode(job) {
+    if (queueEmail) return 'batch';
+    return job.emailMarked ? 'send' : '';
+}
+
+document.getElementById('em-security').addEventListener('change', function() {
+    // Follow the usual port unless a custom one was set.
+    var port = document.getElementById('em-port');
+    var usual = Object.keys(EMAIL_PORTS).map(function(k) { return String(EMAIL_PORTS[k]); });
+    if (!port.value || usual.indexOf(port.value) >= 0) port.value = EMAIL_PORTS[this.value];
+});
+['em-host', 'em-user'].forEach(function(id) {
+    document.getElementById(id).addEventListener('change', refreshPasswordHint);
+});
+document.getElementById('em-test').addEventListener('click', async function() {
+    var btn = this, st = document.getElementById('em-test-status'), f = readEmailFields();
+    btn.disabled = true;
+    st.className = '';
+    st.textContent = 'Sending…';
+    try {
+        await invoke('send_test_email', { draft: emailDraft(f), password: f.password });
+        st.className = 'ok';
+        st.textContent = 'Sent to ' + f.email_to + '.';
+    } catch (e) {
+        st.className = 'err';
+        st.textContent = String(e);
+    }
+    btn.disabled = false;
+});
+document.getElementById('em-outbox-send').addEventListener('click', function() {
+    var btn = this;
+    btn.disabled = true;
+    document.getElementById('em-outbox-status').textContent = 'Sending…';
+    refreshOutbox(true).then(function() { btn.disabled = false; });
+});
+
+// At startup, send what waits in the outbox (after the project is reopened,
+// like the update check).
+setTimeout(function() {
+    invoke('email_outbox', { send: true }).then(function(r) {
+        if (r.sent) appendLog('✉  ' + r.sent + ' email(s) sent from the outbox\n');
+        if (r.waiting) appendLog('△  ' + r.waiting + ' email(s) still in the outbox' + (r.error ? ' (' + r.error + ')' : '') + '\n');
+    }).catch(function() {});
+}, 6000);
+
+listen('email-log', function(event) {
+    appendLog(event.payload.line);
+    logView.scrollTop = logView.scrollHeight;
+});
+listen('email-outbox', function(event) {
+    if (!settingsOverlay.classList.contains('hidden')) refreshOutbox(false);
+});
 
 // ── Generic confirm / choice modal ─────────────────────────────────────────────
 // showChoice(title, message, buttons) where buttons = [{label, value, kind}],

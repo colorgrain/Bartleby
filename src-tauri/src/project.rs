@@ -36,6 +36,8 @@ const PROJECT_KEYS: &[&str] = &[
     "checksum_name_template", "report_name_template",
     "folder_cameras", "folder_types", "folder_recorders",
     "excel_sheets",
+    "email_to", "email_attach_checksum", "email_attach_pdf",
+    "email_attach_csv", "email_attach_html", "email_max_mb",
 ];
 
 pub fn is_project_key(key: &str) -> bool {
