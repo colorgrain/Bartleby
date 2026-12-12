@@ -392,7 +392,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .settings-modal {
   background:    var(--surface);
   border:        1px solid var(--card-border);
-  border-radius: var(--radius);
+  border-radius: var(--frame-radius);
   width:         680px;
   max-width:     96vw;
   height:        540px;
@@ -757,7 +757,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   z-index:       9000;
   background:    var(--card-bg);
   border:        1px solid var(--border);
-  border-radius: var(--radius-sm);
+  border-radius: var(--frame-radius);
   box-shadow:    0 4px 14px rgba(0,0,0,0.22);
   max-height:    200px;
   overflow-y:    auto;
@@ -804,7 +804,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .modal {
   background:      var(--surface);
   border:          1px solid var(--card-border);
-  border-radius:   var(--radius);
+  border-radius:   var(--frame-radius);
   padding:         20px;
   width:           500px;
   max-width:       94vw;
@@ -1029,7 +1029,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   width:         270px;
   background:    var(--surface);
   border:        1px solid var(--card-border);
-  border-radius: var(--radius-sm);
+  border-radius: var(--frame-radius);
   padding:       10px 12px;
   font-size:     12.5px;
   color:         var(--text);
@@ -1312,7 +1312,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   min-width:     220px;
   background:    var(--surface);
   border:        1px solid var(--card-border);
-  border-radius: var(--radius-sm);
+  border-radius: var(--frame-radius);
   box-shadow:    0 6px 22px var(--shadow);
   padding:       4px;
   display:       flex;
@@ -1540,10 +1540,13 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 html, body { background: transparent; }
 
-body                  { --win-radius: 12px; --win-border: rgba(0, 0, 0, 0.22); }
-body[data-os="breeze"] { --win-radius: 6px; }
-body[data-os="macos"] { --win-radius: 10px; }
-body[data-os="windows"] { --win-radius: 8px; }
+/* --frame-radius: corners of the window frame, the model for every popup
+   and menu (modals, context menus, popovers, autocomplete). --win-radius is
+   the frame itself: square when maximised, while popups keep their corners. */
+body                  { --frame-radius: 12px; --win-radius: var(--frame-radius); --win-border: rgba(0, 0, 0, 0.22); }
+body[data-os="breeze"] { --frame-radius: 6px; }
+body[data-os="macos"] { --frame-radius: 10px; }
+body[data-os="windows"] { --frame-radius: 8px; }
 body.theme-dark       { --win-border: rgba(255, 255, 255, 0.12); }
 
 #app-shell {
@@ -1695,7 +1698,7 @@ body[data-os="windows"] .win-controls .win-btn:last-child { border-top-right-rad
   overflow-y:    auto;
   background:    var(--surface);
   border:        1px solid var(--card-border);
-  border-radius: var(--radius-sm);
+  border-radius: var(--frame-radius);
   padding:       12px 14px;
   font-size:     12.5px;
   line-height:   1.45;

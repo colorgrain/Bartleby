@@ -141,15 +141,17 @@
     <path d="M20 7H9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/>
   </symbol>
 
-  <symbol id="ico-log-in" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/>
-    <polyline points="10 17 15 12 10 7"/>
-    <line x1="15" x2="3" y1="12" y2="12"/>
+  <!-- Explorer menu: [→ leaves the source, →] reaches the destination -->
+  <symbol id="ico-from-source" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M8 4H4v16h4"/>
+    <path d="M9 12h12"/>
+    <path d="M17 8l4 4-4 4"/>
   </symbol>
 
-  <symbol id="ico-corner-down-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <polyline points="15 10 20 15 15 20"/>
-    <path d="M4 4v7a4 4 0 0 0 4 4h12"/>
+  <symbol id="ico-to-dest" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 12h12"/>
+    <path d="M11 8l4 4-4 4"/>
+    <path d="M16 4h4v16h-4"/>
   </symbol>
 
 </svg>
@@ -520,18 +522,18 @@
 
 <!-- ══ EXPLORER CONTEXT MENU ══════════════════════════════════════════════════ -->
 <div id="explorer-ctx-menu" class="ctx-menu hidden">
+  <button class="ctx-item" data-act="set-source" data-for="dir">
+    <svg width="15" height="15"><use href="#ico-from-source"/></svg>Set as source for selected job
+  </button>
+  <button class="ctx-item" data-act="add-dest" data-for="dir">
+    <svg width="15" height="15"><use href="#ico-to-dest"/></svg>Set as new destination for selected job
+  </button>
+  <div class="ctx-sep" data-for="dir"></div>
   <button class="ctx-item" data-act="open">
     <svg width="15" height="15"><use href="#ico-external"/></svg>Open<span class="ctx-key">Enter</span>
   </button>
   <button class="ctx-item" data-act="reveal">
     <svg width="15" height="15"><use href="#ico-folder-open"/></svg>Show in file manager
-  </button>
-  <div class="ctx-sep" data-for="dir"></div>
-  <button class="ctx-item" data-act="set-source" data-for="dir">
-    <svg width="15" height="15"><use href="#ico-log-in"/></svg>Set as source for selected job
-  </button>
-  <button class="ctx-item" data-act="add-dest" data-for="dir">
-    <svg width="15" height="15"><use href="#ico-corner-down-right"/></svg>Set as new destination for selected job
   </button>
   <div class="ctx-sep"></div>
   <button class="ctx-item" data-act="new-folder" data-for="dir">
