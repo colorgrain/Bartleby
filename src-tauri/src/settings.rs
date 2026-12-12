@@ -403,6 +403,32 @@ pub struct Settings {
     pub email_attach_html:     bool,
     /// Attachments above this total (MB) are left out and listed instead.
     pub email_max_mb:          u32,
+
+    // ── DaVinci Resolve (resolve.rs) — per project, last choices ──────────────
+    /// Resolve project, as "Folder/Sub/Name"; empty = Resolve's current one.
+    pub resolve_project:      String,
+    /// Bin path template: `%day`, `%job`, `%source`, `%date`, `%project`.
+    pub resolve_bin:          String,
+    /// `"new"`, `"none"` or `"existing"` (with `resolve_timeline_name`).
+    pub resolve_timeline:     String,
+    pub resolve_proxy:        bool,
+    /// Render format extension and codec name, as Resolve lists them.
+    pub resolve_proxy_ext:    String,
+    pub resolve_proxy_codec:  String,
+    /// `"hd"` (fits 1920 wide), `"half"`, `"quarter"` or `"source"`.
+    pub resolve_proxy_size:   String,
+    /// `"edit"` (QuickTime ProRes), `"avid"` (MXF DNxHR + ALE) or `"custom"`.
+    pub resolve_proxy_target: String,
+    /// Destination root (e.g. the editing drive); empty = `Proxy` inside the
+    /// media folder.
+    pub resolve_proxy_dest:   String,
+    /// Subfolders under the destination: `%day`, `%job`…
+    pub resolve_proxy_sub:    String,
+    /// Data burn-in preset; empty = none.
+    pub resolve_proxy_burn_in: String,
+    pub resolve_proxy_ale:    bool,
+    /// Also link the proxies to the clips of the Resolve project.
+    pub resolve_proxy_link:   bool,
 }
 
 // ── Default values ────────────────────────────────────────────────────────────
@@ -491,6 +517,19 @@ impl Default for Settings {
             email_attach_csv:       true,
             email_attach_html:      false,
             email_max_mb:           20,
+            resolve_project:        String::new(),
+            resolve_bin:            "%day/%job".into(),
+            resolve_timeline:       "new".into(),
+            resolve_proxy:          false,
+            resolve_proxy_ext:      "mov".into(),
+            resolve_proxy_codec:    "ProRes422Proxy".into(),
+            resolve_proxy_size:     "hd".into(),
+            resolve_proxy_target:   "edit".into(),
+            resolve_proxy_dest:     String::new(),
+            resolve_proxy_sub:      "%day/%job".into(),
+            resolve_proxy_burn_in:  String::new(),
+            resolve_proxy_ale:      false,
+            resolve_proxy_link:     false,
             folder_variables:       Vec::new(),
             folder_presets:         Vec::new(),
             checksum_name_template: String::new(),

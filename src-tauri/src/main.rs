@@ -147,6 +147,7 @@ mod verify_engine; // Checksum / MHL verification + post-verify MHL generation
 mod update_check;  // Asks GitHub whether a newer release is published (notification only)
 mod project;       // Projects (one per film): own settings + journal of every copy, Excel export
 mod email;         // Email at the end of a job: SMTP, attachments, outbox
+mod resolve;       // DaVinci Resolve (Studio): import, timeline, proxies through its scripting API
 
 // Bring `Settings` into scope from the `settings` module.
 // We use it often enough that the full path `settings::Settings` would be noisy.
@@ -419,6 +420,8 @@ fn main() {
             send_test_email,
             email_outbox,
             email_batch,
+            resolve_call,
+            paths_exist,
         ])
 
         // ── Application setup — runs once during initialisation ───────────────
@@ -1318,6 +1321,21 @@ fn email_batch(action: String, window: WebviewWindow, state: State<'_, AppState>
     let project = state.project.lock().unwrap().as_ref().map(|p| p.name.clone())
         .unwrap_or_else(|| s.project_title.clone());
     send_email(window, s, project, jobs);
+}
+
+/// One request to DaVinci Resolve (see resolve.rs / resolve_bridge.py),
+/// on a blocking thread: Resolve may take minutes to import many clips.
+#[tauri::command]
+async fn resolve_call(cmd: String, args: serde_json::Value) -> Result<serde_json::Value, resolve::ResolveError> {
+    tauri::async_runtime::spawn_blocking(move || resolve::call(&cmd, args))
+        .await
+        .map_err(|e| resolve::ResolveError { code: "error".into(), message: e.to_string() })?
+}
+
+/// Which of these paths exist (the Resolve window offers only copied folders).
+#[tauri::command]
+fn paths_exist(paths: Vec<String>) -> Vec<bool> {
+    paths.iter().map(|p| std::path::Path::new(p).is_dir()).collect()
 }
 
 /// Email settings as the Settings → Email tab sends them (not yet saved).

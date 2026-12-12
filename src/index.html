@@ -18,6 +18,10 @@
       fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/>
   </symbol>
 
+  <symbol id="ico-resolve" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="2.5" y="4.5" width="19" height="15" rx="2.5"/>
+    <path d="M6 9h7M9 12h9M6 15h5"/>
+  </symbol>
   <symbol id="ico-plane" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
     <path d="M22 3.5L2 9l6 3.8zM8 12.8l1.2 7 4.3-3.4"/>
     <path d="M22 3.5L10.8 14.6l6.9 5.2z"/>
@@ -649,6 +653,115 @@
     <div class="modal-btn-row">
       <button id="xl-cancel" class="action-btn">Cancel</button>
       <button id="xl-save"   class="action-btn suggested">Save</button>
+    </div>
+  </div>
+</div>
+
+<!-- ══ DAVINCI RESOLVE (send a job's media: bin, timeline, proxies) ═════════ -->
+<div id="resolve-overlay" class="overlay hidden">
+  <div class="modal resolve-modal" role="dialog" aria-modal="true">
+    <div class="modal-header">Send to DaVinci Resolve</div>
+    <div class="modal-body">
+      <div class="rv-status" id="rv-status">
+        <span id="rv-status-text">Connecting to DaVinci Resolve…</span>
+        <button class="flat-btn hidden" id="rv-retry" type="button">Retry</button>
+      </div>
+      <div class="rv-form" id="rv-form">
+        <label class="struct-field">
+          <span class="struct-field-label">Media</span>
+          <select id="rv-media" class="modal-input job-hash-select"></select>
+        </label>
+        <label class="struct-field">
+          <span class="struct-field-label">Project</span>
+          <select id="rv-project" class="modal-input job-hash-select"></select>
+        </label>
+        <div class="struct-hint" id="rv-project-hint"></div>
+        <label class="struct-field">
+          <span class="struct-field-label">Bin</span>
+          <input class="modal-input" id="rv-bin" type="text" list="rv-bins" spellcheck="false" placeholder="%day/%job" />
+          <datalist id="rv-bins"></datalist>
+        </label>
+        <div class="struct-hint" id="rv-bin-hint"></div>
+        <label class="struct-field">
+          <span class="struct-field-label">Timeline</span>
+          <select id="rv-timeline" class="modal-input job-hash-select"></select>
+        </label>
+        <label class="struct-field" id="rv-tl-name-row">
+          <span class="struct-field-label">Timeline name</span>
+          <input class="modal-input" id="rv-tl-name" type="text" spellcheck="false" />
+        </label>
+        <label class="toggle-label rv-proxy-toggle">
+          <input type="checkbox" id="rv-proxy">
+          <span class="toggle-track"><span class="toggle-thumb"></span></span>
+          <span>Render proxies for editing</span>
+        </label>
+        <div id="rv-proxy-opts" class="rv-proxy-opts">
+          <label class="struct-field">
+            <span class="struct-field-label">For</span>
+            <select id="rv-target" class="modal-input job-hash-select">
+              <option value="edit">Premiere Pro, Final Cut, Resolve — QuickTime ProRes</option>
+              <option value="avid">Avid Media Composer — MXF DNxHR + ALE</option>
+              <option value="custom">Other format</option>
+            </select>
+          </label>
+          <label class="struct-field">
+            <span class="struct-field-label">Format · codec</span>
+            <span class="rv-pair">
+              <select id="rv-format" class="modal-input job-hash-select"></select>
+              <select id="rv-codec" class="modal-input job-hash-select"></select>
+            </span>
+          </label>
+          <label class="struct-field">
+            <span class="struct-field-label">Size</span>
+            <select id="rv-size" class="modal-input job-hash-select">
+              <option value="hd">HD — 1920 wide at most</option>
+              <option value="half">Half resolution</option>
+              <option value="quarter">Quarter resolution</option>
+              <option value="source">Source resolution</option>
+            </select>
+          </label>
+          <div class="struct-field">
+            <span class="struct-field-label">Destination</span>
+            <span class="rv-pair">
+              <input class="modal-input" id="rv-dest" type="text" spellcheck="false" placeholder="Inside the media folder (Proxy)" />
+              <button class="action-btn" id="rv-dest-browse" type="button">Choose…</button>
+            </span>
+          </div>
+          <label class="struct-field">
+            <span class="struct-field-label">Subfolders</span>
+            <input class="modal-input" id="rv-sub" type="text" spellcheck="false" placeholder="%day/%job" />
+          </label>
+          <div class="struct-hint" id="rv-dest-hint"></div>
+          <label class="toggle-label">
+            <input type="checkbox" id="rv-burn">
+            <span class="toggle-track"><span class="toggle-thumb"></span></span>
+            <span>Burn in data</span>
+          </label>
+          <label class="struct-field" id="rv-burn-row">
+            <span class="struct-field-label">Burn-in preset</span>
+            <select id="rv-burn-preset" class="modal-input job-hash-select"></select>
+          </label>
+          <label class="toggle-label">
+            <input type="checkbox" id="rv-ale">
+            <span class="toggle-track"><span class="toggle-thumb"></span></span>
+            <span>Write an ALE next to the proxies (Avid)</span>
+          </label>
+          <label class="toggle-label">
+            <input type="checkbox" id="rv-link">
+            <span class="toggle-track"><span class="toggle-thumb"></span></span>
+            <span>Also link them as proxies in this Resolve project</span>
+          </label>
+          <div class="struct-hint">Rendered as individual clips: each file keeps its source name and timecode, and the reel name (the file name when the camera gives none), for the conform. The card's folders are kept.</div>
+        </div>
+      </div>
+      <div class="rv-progress hidden" id="rv-progress">
+        <div class="job-progress-track"><div class="job-progress-fill" id="rv-progress-fill"></div></div>
+        <span class="job-progress-text" id="rv-progress-text"></span>
+      </div>
+    </div>
+    <div class="modal-btn-row">
+      <button id="rv-close" class="action-btn">Close</button>
+      <button id="rv-send"  class="action-btn suggested">Send</button>
     </div>
   </div>
 </div>

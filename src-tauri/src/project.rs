@@ -38,6 +38,9 @@ const PROJECT_KEYS: &[&str] = &[
     "excel_sheets",
     "email_to", "email_attach_checksum", "email_attach_pdf",
     "email_attach_csv", "email_attach_html", "email_max_mb",
+    "resolve_project", "resolve_bin", "resolve_timeline", "resolve_proxy", "resolve_proxy_ext",
+    "resolve_proxy_codec", "resolve_proxy_size", "resolve_proxy_target", "resolve_proxy_dest",
+    "resolve_proxy_sub", "resolve_proxy_burn_in", "resolve_proxy_ale", "resolve_proxy_link",
 ];
 
 pub fn is_project_key(key: &str) -> bool {

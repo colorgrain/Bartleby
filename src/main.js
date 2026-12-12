@@ -1304,6 +1304,15 @@ function addJob() {
     jobOptsRow.appendChild(commentBtn);
     jobOptsRow.appendChild(reportSettingsBtn);
     jobOptsRow.appendChild(emailBtn);
+    var resolveBtn = document.createElement('button');
+    resolveBtn.className = 'job-structure-btn job-resolve-btn';
+    resolveBtn.title = 'Send to DaVinci Resolve: bin, timeline, proxies';
+    resolveBtn.innerHTML = '<svg><use href="#ico-resolve"/></svg>';
+    resolveBtn.addEventListener('click', function(e) {
+        e.stopPropagation();
+        openResolveWindow(jobCard);
+    });
+    jobOptsRow.appendChild(resolveBtn);
 
     card.appendChild(jobOptsRow);
 
@@ -1556,6 +1565,11 @@ async function launchCopy() {
         if (res.path) {
             jobs[i].dsts = jobs[i].dsts.map(function(d) { return joinPath(d, res.path); });
         }
+        // The folders this run copies to (the Resolve window offers them).
+        var base = (jobs[i].src || '').replace(/\\/g, '/').replace(/\/+$/, '').split('/').pop() || '';
+        cards[i].dataset.copied = JSON.stringify(jobs[i].dsts.map(function(d) {
+            return jobs[i].copyAsSubfolder && base ? joinPath(d, base) : d;
+        }));
     }
 
     setCopyInProgress(true);
@@ -2588,6 +2602,356 @@ listen('email-log', function(event) {
 listen('email-outbox', function(event) {
     if (!settingsOverlay.classList.contains('hidden')) refreshOutbox(false);
 });
+
+// ── DaVinci Resolve ───────────────────────────────────────────────────────────
+// The Resolve button of a job opens this window: one of the folders the job
+// copied (Media) goes into a bin of a Resolve project, optionally into a new
+// or existing timeline, and optionally gets proxies rendered and linked.
+// Everything goes through resolve_call (resolve.rs → resolve_bridge.py).
+// The choices are kept per project (resolve_* settings); renders are followed
+// here even after the window is closed.
+var rvCard = null;
+var rvInfo = null;        // project_info of the chosen Resolve project
+var rvCurrent = '';       // Resolve's current project name
+var rvBusy = false;
+var rvRenders = [];       // [{project, jobs, work_timelines, label}] being followed
+
+function rvCall(cmd, args) { return invoke('resolve_call', { cmd: cmd, args: args || {} }); }
+function rvErr(e) { return (e && e.message) ? e.message : String(e); }
+function rvEl(id) { return document.getElementById(id); }
+
+function rvStatus(text, kind, retry) {
+    var box = rvEl('rv-status');
+    box.className = 'rv-status' + (kind ? ' ' + kind : '');
+    rvEl('rv-status-text').textContent = text;
+    rvEl('rv-retry').classList.toggle('hidden', !retry);
+}
+
+function rvFormEnabled(on) {
+    rvEl('rv-form').classList.toggle('disabled', !on);
+    rvEl('rv-send').disabled = !on || rvBusy;
+}
+
+function rvJob(card) {
+    var cards = Array.prototype.slice.call(jobsContainer.querySelectorAll('.job-group'));
+    return getJobs()[cards.indexOf(card)] || {};
+}
+
+function rvSrcBase(job) {
+    return (job.src || '').replace(/\\/g, '/').replace(/\/+$/, '').split('/').pop() || '';
+}
+
+// The folders the job copied to: recorded when it ran, else worked out from
+// its destinations and folder template.
+function rvMediaFolders(card) {
+    try { var rec = JSON.parse(card.dataset.copied || 'null'); if (rec && rec.length) return rec; } catch(e) {}
+    var job = rvJob(card), base = rvSrcBase(job);
+    var res = resolveTemplate(job);
+    return (job.dsts || []).map(function(d) {
+        var p = res && res.path ? joinPath(d, res.path) : d;
+        return job.copyAsSubfolder && base ? joinPath(p, base) : p;
+    });
+}
+
+// "%day/%job" → "J03/A001": each segment resolved like a file name.
+function rvBinPath(template, card) {
+    var job = rvJob(card), base = rvSrcBase(job);
+    var name = job.name || base;
+    return (template || '').split('/').map(function(seg) {
+        return resolveNameTemplate(seg.replace(/%job\b/g, name), base);
+    }).filter(function(s) { return s; }).join('/');
+}
+
+function rvOptions(sel, items, value) {
+    sel.innerHTML = '';
+    items.forEach(function(it) {
+        var o = document.createElement('option');
+        o.value = it.value; o.textContent = it.label;
+        if (it.disabled) o.disabled = true;
+        sel.appendChild(o);
+    });
+    if (value != null && items.some(function(it) { return it.value === value && !it.disabled; })) sel.value = value;
+}
+
+function rvFillCodecs(codec) {
+    var fmt = (rvInfo.formats || []).find(function(f) { return f.ext === rvEl('rv-format').value; });
+    rvOptions(rvEl('rv-codec'), (fmt ? fmt.codecs : []).map(function(c) { return { value: c.name, label: c.label }; }), codec);
+}
+
+function rvRefreshBinHint() {
+    var path = rvBinPath(rvEl('rv-bin').value, rvCard);
+    var exists = rvInfo && (rvInfo.bins || []).indexOf(path) >= 0;
+    rvEl('rv-bin-hint').textContent = path ? ('→ ' + path + (exists ? ' (existing bin)' : ' (new bin)')) : 'Bin name, / for sub-bins: %day, %job, %source, %date, %project.';
+    var tlName = rvEl('rv-tl-name');
+    if (!tlName.dataset.edited) tlName.value = path.split('/').pop() || '';
+}
+
+function rvRefreshTimeline() {
+    var mode = rvEl('rv-timeline').value;
+    rvEl('rv-tl-name-row').classList.toggle('hidden', mode !== 'new');
+    rvEl('rv-proxy-opts').classList.toggle('hidden', !rvEl('rv-proxy').checked);
+    var presets = rvEl('rv-burn-preset').options.length;
+    rvEl('rv-burn').disabled = !presets;
+    rvEl('rv-burn-row').classList.toggle('hidden', !rvEl('rv-burn').checked || !presets);
+}
+
+// Where the proxies go: the destination root + subfolders, or "Proxy"
+// inside the media folder when no destination is chosen.
+function rvProxyFolder() {
+    var dest = rvEl('rv-dest').value.trim();
+    if (!dest) return 'Proxy';
+    var sub = rvBinPath(rvEl('rv-sub').value, rvCard);
+    return sub ? joinPath(dest, sub) : dest;
+}
+
+function rvRefreshDest() {
+    var dest = rvEl('rv-dest').value.trim();
+    rvEl('rv-sub').disabled = !dest;
+    rvEl('rv-dest-hint').textContent = dest
+        ? '→ ' + rvProxyFolder() + ' (+ the card\'s own folders)'
+        : '→ ' + joinPath(rvEl('rv-media').value || '…', 'Proxy') + ' (choose a destination to write them on an editing drive)';
+}
+
+// The target picks a format and codec from Resolve's own lists.
+var RV_TARGETS = {
+    edit: { format: /quicktime/i, codecs: [/prores 422 proxy/i, /prores.*lt/i, /prores/i], ale: false },
+    avid: { format: /op-?atom/i,  codecs: [/dnxhr lb/i, /dnxhd.*36/i, /dnx/i],              ale: true },
+};
+function rvApplyTarget() {
+    var t = RV_TARGETS[rvEl('rv-target').value];
+    if (!t || !rvInfo) return;
+    var fmts = rvInfo.formats || [];
+    var fmt = fmts.find(function(f) { return t.format.test(f.name); }) ||
+              (rvEl('rv-target').value === 'avid' ? fmts.find(function(f) { return /mxf/i.test(f.name); }) : null);
+    if (!fmt) return;
+    rvEl('rv-format').value = fmt.ext;
+    var codec = null;
+    t.codecs.some(function(re) { codec = fmt.codecs.find(function(c) { return re.test(c.label); }); return !!codec; });
+    rvFillCodecs(codec ? codec.name : null);
+    rvEl('rv-ale').checked = t.ale;
+}
+
+async function rvLoadProject(path) {
+    rvInfo = null;
+    rvFormEnabled(false);
+    var name = path.split('/').pop();
+    rvStatus(name === rvCurrent ? 'Reading ' + name + '…' : 'Opening ' + name + ' in Resolve…');
+    try {
+        rvInfo = await rvCall('project_info', { project: path });
+    } catch (e) {
+        rvStatus(rvErr(e), 'err', true);
+        return;
+    }
+    rvCurrent = rvInfo.project;
+    var st = rvInfo.settings || {};
+    rvEl('rv-project-hint').textContent = 'Project settings: ' + st.width + '×' + st.height + ' · ' + st.fps + ' fps · ' + st.colour +
+        '. A new timeline uses them.';
+    var bins = rvEl('rv-bins'); bins.innerHTML = '';
+    (rvInfo.bins || []).forEach(function(b) { var o = document.createElement('option'); o.value = b; bins.appendChild(o); });
+    var s = currentSettings || {};
+    var tls = [{ value: 'none', label: 'No timeline' }, { value: 'new', label: 'New timeline' }]
+        .concat((rvInfo.timelines || []).map(function(t) { return { value: 'tl:' + t, label: 'Add to “' + t + '”' }; }));
+    rvOptions(rvEl('rv-timeline'), tls, s.resolve_timeline || 'new');
+    rvOptions(rvEl('rv-format'), (rvInfo.formats || []).map(function(f) { return { value: f.ext, label: f.name }; }), s.resolve_proxy_ext || 'mov');
+    rvFillCodecs(s.resolve_proxy_codec || 'ProRes422Proxy');
+    rvEl('rv-target').value = s.resolve_proxy_target || 'edit';
+    if (rvEl('rv-target').value !== 'custom' && !s.resolve_proxy_codec) rvApplyTarget();
+    rvEl('rv-ale').checked = !!s.resolve_proxy_ale;
+    var burns = rvInfo.burn_ins || [];
+    rvOptions(rvEl('rv-burn-preset'), burns.map(function(b) { return { value: b, label: b }; }), s.resolve_proxy_burn_in);
+    rvEl('rv-burn').checked = !!s.resolve_proxy_burn_in && burns.indexOf(s.resolve_proxy_burn_in) >= 0;
+    rvRefreshBinHint();
+    rvRefreshTimeline();
+    rvStatus(rvEl('rv-status-text').dataset.product + ' — project: ' + rvInfo.project, 'ok');
+    rvFormEnabled(true);
+}
+
+async function rvConnect() {
+    rvFormEnabled(false);
+    rvStatus('Connecting to DaVinci Resolve…');
+    var status, list;
+    try {
+        status = await rvCall('status');
+        list = await rvCall('projects');
+    } catch (e) {
+        rvStatus(rvErr(e), 'err', true);
+        return;
+    }
+    if (!status.studio) {
+        rvStatus('External scripting needs DaVinci Resolve Studio.', 'err', true);
+        return;
+    }
+    rvEl('rv-status-text').dataset.product = status.product + ' ' + status.version;
+    rvCurrent = list.current;
+    var projects = list.projects || [];
+    var saved = (currentSettings || {}).resolve_project;
+    var current = projects.find(function(p) { return p.split('/').pop() === list.current; });
+    rvOptions(rvEl('rv-project'), projects.map(function(p) {
+        return { value: p, label: p + (p === current ? '  (open in Resolve)' : '') };
+    }), projects.indexOf(saved) >= 0 ? saved : current);
+    if (!rvEl('rv-project').value) { rvStatus('No project in this Resolve database.', 'err', true); return; }
+    await rvLoadProject(rvEl('rv-project').value);
+}
+
+async function openResolveWindow(card) {
+    rvCard = card;
+    var s = currentSettings || {};
+    var folders = rvMediaFolders(card);
+    var exist = [];
+    try { exist = await invoke('paths_exist', { paths: folders }); } catch(e) {}
+    rvOptions(rvEl('rv-media'), folders.map(function(f, i) {
+        return { value: f, label: f + (exist[i] ? '' : '  (not copied yet)'), disabled: !exist[i] };
+    }));
+    rvEl('rv-bin').value = s.resolve_bin || '%day/%job';
+    delete rvEl('rv-tl-name').dataset.edited;
+    rvEl('rv-proxy').checked = !!s.resolve_proxy;
+    rvEl('rv-size').value = s.resolve_proxy_size || 'hd';
+    rvEl('rv-dest').value = s.resolve_proxy_dest || '';
+    rvEl('rv-sub').value = s.resolve_proxy_sub || '%day/%job';
+    rvEl('rv-link').checked = !!s.resolve_proxy_link;
+    rvEl('rv-burn-preset').innerHTML = '';
+    rvRefreshDest();
+    rvEl('rv-project-hint').textContent = '';
+    rvEl('rv-progress').classList.toggle('hidden', !rvRenders.length);
+    rvRefreshTimeline();
+    rvEl('resolve-overlay').classList.remove('hidden');
+    if (!exist.some(Boolean)) {
+        rvStatus('Nothing to send yet: this job has not been copied.', 'err');
+        rvFormEnabled(false);
+        return;
+    }
+    rvConnect();
+}
+
+function rvProgress(pct, text, kind) {
+    rvEl('rv-progress').classList.remove('hidden');
+    var fill = rvEl('rv-progress-fill');
+    fill.style.width = Math.max(0, Math.min(100, pct)) + '%';
+    fill.classList.toggle('job-progress-done', kind === 'done');
+    fill.classList.toggle('job-progress-error', kind === 'error');
+    rvEl('rv-progress-text').textContent = text;
+}
+
+// Follows the proxy renders (every 2 s), then links them; goes on after the
+// window is closed. Results go to the log.
+async function rvFollow(r) {
+    rvRenders.push(r);
+    var ids = r.jobs.map(function(j) { return j.id; });
+    var nfiles = r.jobs.reduce(function(n, j) { return n + (j.files || []).length; }, 0);
+    while (true) {
+        await new Promise(function(res) { setTimeout(res, 2000); });
+        var st;
+        try { st = await rvCall('render_status', { project: r.project, jobs: ids }); }
+        catch (e) { rvProgress(0, 'Proxies: ' + rvErr(e), 'error'); appendLog('△  Resolve: ' + rvErr(e) + '\n'); break; }
+        rvProgress(st.percent, 'Proxies of ' + r.label + ' (' + nfiles + ' clips): ' + st.percent + ' %' + (st.failed ? ', ' + st.failed + ' render job(s) failed' : ''));
+        if (!st.finished) continue;
+        try {
+            var l = await rvCall('finish', { project: r.project, jobs: r.jobs, link: r.link });
+            var msg = 'Proxies of ' + r.label + ': ' + l.rendered + ' rendered in ' + r.folder +
+                (r.link ? ', ' + l.linked + ' linked in Resolve' : '') +
+                (l.missing.length ? ' — missing: ' + l.missing.join(', ') : '') +
+                (l.renamed.length ? ' — other files in the folder: ' + l.renamed.join(', ') : '');
+            var bad = l.missing.length || l.renamed.length || st.failed;
+            rvProgress(100, msg, bad ? 'error' : 'done');
+            appendLog((bad ? '△  ' : '◈  ') + 'Resolve — ' + msg + '\n');
+        } catch (e) {
+            rvProgress(100, 'Proxies rendered, not checked: ' + rvErr(e), 'error');
+            appendLog('△  Resolve — proxies rendered, not checked: ' + rvErr(e) + '\n');
+        }
+        break;
+    }
+    rvRenders = rvRenders.filter(function(x) { return x !== r; });
+}
+
+async function rvSend() {
+    if (rvBusy || !rvInfo) return;
+    var media = rvEl('rv-media').value;
+    var project = rvEl('rv-project').value;
+    var bin = rvBinPath(rvEl('rv-bin').value, rvCard);
+    var tl = rvEl('rv-timeline').value;
+    var proxy = rvEl('rv-proxy').checked;
+    if (!media || !bin) return;
+    if (proxy && !rvEl('rv-codec').value) { rvStatus('Choose a proxy codec.', 'err'); return; }
+    // Kept for the next job (per project).
+    Object.assign(currentSettings, {
+        resolve_project: project, resolve_bin: rvEl('rv-bin').value.trim() || '%day/%job',
+        resolve_timeline: tl.indexOf('tl:') === 0 ? 'new' : tl, resolve_proxy: proxy,
+        resolve_proxy_ext: rvEl('rv-format').value, resolve_proxy_codec: rvEl('rv-codec').value,
+        resolve_proxy_size: rvEl('rv-size').value, resolve_proxy_target: rvEl('rv-target').value,
+        resolve_proxy_dest: rvEl('rv-dest').value.trim(), resolve_proxy_sub: rvEl('rv-sub').value.trim() || '%day/%job',
+        resolve_proxy_burn_in: rvEl('rv-burn').checked ? rvEl('rv-burn-preset').value : '',
+        resolve_proxy_ale: rvEl('rv-ale').checked, resolve_proxy_link: rvEl('rv-link').checked,
+    });
+    persistSettings();
+    rvBusy = true;
+    rvFormEnabled(false);
+    rvStatus('Sending ' + media.split(/[\\/]/).pop() + ' to Resolve…');
+    try {
+        var res = await rvCall('send', {
+            project: project, media: media, bin: bin,
+            timeline_mode: tl.indexOf('tl:') === 0 ? 'existing' : tl,
+            timeline_name: tl.indexOf('tl:') === 0 ? tl.slice(3) : rvEl('rv-tl-name').value.trim() || bin.split('/').pop(),
+            proxy: { enabled: proxy, ext: rvEl('rv-format').value, codec: rvEl('rv-codec').value,
+                     size: rvEl('rv-size').value, folder: rvProxyFolder(), ale: rvEl('rv-ale').checked,
+                     burn_in: rvEl('rv-burn').checked ? rvEl('rv-burn-preset').value : '' },
+        });
+        var parts = [res.imported ? res.imported + ' clip(s) imported' : res.reused + ' clip(s) already there',
+                     'bin ' + bin];
+        if (res.timeline) parts.push('timeline “' + res.timeline + '”');
+        var nclips = (res.jobs || []).reduce(function(n, j) { return n + (j.files || []).length; }, 0);
+        if (nclips) parts.push(nclips + ' proxies rendering');
+        rvStatus('Done: ' + parts.join(' · ') + '.', 'ok');
+        appendLog('◈  Resolve — ' + parts.join(' · ') + '\n');
+        if (res.jobs && res.jobs.length) {
+            rvProgress(0, 'Proxies: rendering…');
+            var folder = rvProxyFolder();
+            rvFollow({ project: project, jobs: res.jobs, label: bin,
+                       link: rvEl('rv-link').checked,
+                       folder: folder === 'Proxy' ? joinPath(media, 'Proxy') : folder });
+        }
+        // Refresh bins / timelines for a next send.
+        rvInfo.bins = (rvInfo.bins || []).concat([bin]);
+        [res.timeline].concat(res.proxy_timelines || []).forEach(function(t) {
+            if (t && rvInfo.timelines.indexOf(t) < 0) rvInfo.timelines.push(t);
+        });
+    } catch (e) {
+        rvStatus(rvErr(e), 'err', true);
+        appendLog('✖  Resolve — ' + rvErr(e) + '\n');
+    }
+    rvBusy = false;
+    rvFormEnabled(true);
+}
+
+rvEl('rv-close').addEventListener('click', function() { rvEl('resolve-overlay').classList.add('hidden'); });
+rvEl('rv-send').addEventListener('click', rvSend);
+rvEl('rv-retry').addEventListener('click', function() {
+    if (rvEl('rv-project').value && rvEl('rv-status-text').dataset.product) rvLoadProject(rvEl('rv-project').value);
+    else rvConnect();
+});
+rvEl('rv-project').addEventListener('change', function() { rvLoadProject(this.value); });
+rvEl('rv-bin').addEventListener('input', rvRefreshBinHint);
+rvEl('rv-tl-name').addEventListener('input', function() { this.dataset.edited = '1'; });
+rvEl('rv-timeline').addEventListener('change', rvRefreshTimeline);
+rvEl('rv-proxy').addEventListener('change', rvRefreshTimeline);
+rvEl('rv-format').addEventListener('change', function() { rvFillCodecs(null); rvEl('rv-target').value = 'custom'; });
+rvEl('rv-codec').addEventListener('change', function() { rvEl('rv-target').value = 'custom'; });
+rvEl('rv-target').addEventListener('change', rvApplyTarget);
+rvEl('rv-burn').addEventListener('change', rvRefreshTimeline);
+rvEl('rv-dest').addEventListener('input', rvRefreshDest);
+rvEl('rv-sub').addEventListener('input', rvRefreshDest);
+rvEl('rv-media').addEventListener('change', rvRefreshDest);
+rvEl('rv-dest-browse').addEventListener('click', async function() {
+    try {
+        var dir = await window.__TAURI__.dialog.open({ directory: true, multiple: false,
+            defaultPath: rvEl('rv-dest').value.trim() || undefined, title: 'Proxy destination' });
+        if (dir) { rvEl('rv-dest').value = dir; rvRefreshDest(); }
+    } catch (e) {}
+});
+document.addEventListener('keydown', function(e) {
+    if (e.key !== 'Escape' || rvEl('resolve-overlay').classList.contains('hidden')) return;
+    e.stopImmediatePropagation();
+    rvEl('resolve-overlay').classList.add('hidden');
+}, true);
 
 // ── Generic confirm / choice modal ─────────────────────────────────────────────
 // showChoice(title, message, buttons) where buttons = [{label, value, kind}],

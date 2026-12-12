@@ -1980,3 +1980,22 @@ body[data-os="macos"]   .win-btn { width: 13px; height: 13px; }
 .email-plane.muted { opacity: 0.3; }
 .email-plane:disabled { cursor: default; }
 #queue-email-btn { width: 38px; height: 38px; }
+
+/* ── DaVinci Resolve window ──────────────────────────────────────────────── */
+.resolve-modal { width: 640px; }
+.rv-status { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 10px; border-radius: var(--radius-sm); background: rgba(128,128,128,0.10);
+  font-size: 13px; margin-bottom: 10px; }
+.rv-status.err { color: var(--error); }
+.rv-status.ok  { color: var(--text); }
+.rv-form { display: flex; flex-direction: column; gap: 8px; }
+.rv-form.disabled { opacity: 0.45; pointer-events: none; }
+.rv-form .struct-field > select, .rv-form .struct-field > input { flex: 1; min-width: 0; }
+.rv-pair { display: flex; gap: 8px; flex: 1; min-width: 0; }
+.rv-pair select { flex: 1; min-width: 0; }
+.rv-proxy-toggle { margin-top: 6px; }
+.rv-proxy-opts { display: flex; flex-direction: column; gap: 8px; padding-left: 12px;
+  border-left: 2px solid rgba(128,128,128,0.25); }
+.rv-proxy-opts.hidden { display: none; }
+.rv-progress { display: flex; flex-direction: column; gap: 4px; margin-top: 12px; }
+.rv-progress.hidden { display: none; }
