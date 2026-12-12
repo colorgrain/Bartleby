@@ -1825,3 +1825,27 @@ body[data-os="adwaita"] .win-btn svg { width: 11px; height: 11px; }
 body[data-os="breeze"]  .win-btn { width: 28px; height: 28px; }
 body[data-os="breeze"]  .win-btn svg { width: 12px; height: 12px; stroke-width: 1.5; }
 body[data-os="macos"]   .win-btn { width: 13px; height: 13px; }
+
+/* ══ Side panels as cards ════════════════════════════════════════════
+   Explorer / Preview (left) and log (right) float on the window background
+   like the job cards: rounded corners, a border and a soft shadow, with a
+   margin around them. The resizers become the gaps between the cards (their
+   line only shows on hover). A collapsed panel (width 0, set by JS) draws
+   nothing.
+   ─────────────────────────────────────────────────────────────────────────── */
+#main-panels { padding: 10px; }
+#left-panel  { padding: 6px 10px; }
+
+#side-panel,
+#right-panel {
+  border-radius: var(--radius);
+  box-shadow:    0 0 0 1px var(--card-border), 0 2px 8px var(--shadow);
+  margin:        1px;   /* room for the 1 px ring drawn by box-shadow */
+}
+#side-panel[style*="width: 0px"],
+#right-panel[style*="width: 0px"] { box-shadow: none; margin: 0; }
+
+#left-resizer::after,
+#right-resizer::after { background: transparent; border-radius: 1px; }
+#left-resizer::after  { left: 2px; }
+#right-resizer::after { right: 2px; }
