@@ -23,6 +23,14 @@
       stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
   </symbol>
 
+  <!-- Project button: a clapperboard -->
+  <symbol id="ico-clapper" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M20.2 6 3 11l-.9-2.4c-.3-1.1.3-2.2 1.3-2.5l13.5-4c1.1-.3 2.2.3 2.5 1.3Z"/>
+    <path d="m6.2 5.3 3.1 3.9"/>
+    <path d="m12.4 3.4 3.1 4"/>
+    <path d="M3 11h18v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>
+  </symbol>
+
   <symbol id="ico-menu" viewBox="0 0 24 24">
     <path d="M3 6h18M3 12h18M3 18h18"
       stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
@@ -160,6 +168,10 @@
 <header id="titlebar">
   <button id="side-toggle-btn" title="Show explorer panel">
     <svg width="20" height="20"><use href="#ico-panel-right"/></svg>
+  </button>
+  <button id="project-btn" title="Projects">
+    <svg width="20" height="20"><use href="#ico-clapper"/></svg>
+    <span id="project-btn-label">No project</span>
   </button>
   <div id="header-controls">
     <button id="verify-btn" title="Open verification tool">
@@ -467,6 +479,108 @@
 
     </div><!-- /.settings-content -->
   </div><!-- /.settings-modal -->
+</div>
+
+<!-- ══ PROJECTS ═════════════════════════════════════════════════════════════════
+     One window, two views: the open project (days, journal export) and the
+     list of projects (open, create, or work without one). -->
+<div id="project-overlay" class="overlay hidden">
+  <div class="modal project-modal" role="dialog" aria-modal="true">
+
+    <div id="pj-view-current" class="pj-view hidden">
+      <div class="modal-header" id="pj-name"></div>
+      <div class="modal-body">
+        <div class="pj-day-row">
+          <label class="struct-field">
+            <span class="struct-field-label">Shooting day (%day)</span>
+            <input class="modal-input" id="pj-day" type="text" placeholder="e.g. J01, Day 1" spellcheck="false" />
+          </label>
+          <button id="pj-day-next" class="logo-btn" title="Next shooting day">Next day</button>
+        </div>
+        <div class="struct-hint">Report header, variables, presets and report defaults (Settings) are kept in this project.</div>
+        <div class="modal-section-label">Copy journal</div>
+        <div id="pj-days" class="pj-days"></div>
+      </div>
+      <div class="modal-btn-row">
+        <button id="pj-switch"  class="action-btn">Projects…</button>
+        <button id="pj-folder"  class="action-btn" title="Show the project folder">Folder</button>
+        <button id="pj-columns" class="action-btn" title="Choose the sheets of the workbook and their columns">Excel sheets…</button>
+        <button id="pj-export"  class="action-btn">Export to Excel…</button>
+        <button id="pj-done"    class="action-btn suggested">Done</button>
+      </div>
+    </div>
+
+    <div id="pj-view-list" class="pj-view hidden">
+      <div class="modal-header">Projects</div>
+      <div class="modal-body">
+        <div class="struct-hint">A project is a film: its own report header, variables and shooting days, and a journal of every copy, exported to Excel.</div>
+        <div id="pj-list" class="pj-list" tabindex="0"></div>
+        <div class="modal-section-label">New project</div>
+        <div class="pj-new-row">
+          <input class="modal-input" id="pj-new-name" type="text" placeholder="Film title" spellcheck="false" />
+          <button id="pj-create" class="action-btn">Create</button>
+        </div>
+        <label class="toggle-label">
+          <input type="checkbox" id="pj-prompt">
+          <span class="toggle-track"><span class="toggle-thumb"></span></span>
+          <span>Show this window at launch</span>
+        </label>
+      </div>
+      <div class="modal-btn-row">
+        <button id="pj-without" class="action-btn">Work without a project</button>
+        <button id="pj-open"    class="action-btn suggested" disabled>Open</button>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<!-- ══ EXCEL SHEETS (per project: the sheets of the journal export) ═════════ -->
+<div id="excel-overlay" class="overlay hidden">
+  <div class="modal excel-modal" role="dialog" aria-modal="true">
+    <div class="modal-header">Excel sheets</div>
+    <div class="modal-body">
+      <div class="struct-hint">The sheets of the exported workbook, in order, each with its own columns. Kept in this project.</div>
+      <div class="xl-layout">
+        <div class="xl-side">
+          <div class="xl-list" id="xl-sheets"></div>
+          <div class="xl-add-row">
+            <select id="xl-add-kind" class="modal-input job-hash-select"></select>
+            <button id="xl-add" class="logo-btn">Add</button>
+          </div>
+        </div>
+        <div class="xl-main">
+          <label class="struct-field">
+            <span class="struct-field-label">Sheet name</span>
+            <input class="modal-input" id="xl-name" type="text" maxlength="31" spellcheck="false" />
+          </label>
+          <div class="struct-hint" id="xl-kind-desc"></div>
+          <div class="xl-sheet-head">
+            <span class="modal-section-label">Columns</span>
+            <button class="flat-btn" id="xl-reset">Defaults</button>
+          </div>
+          <div class="xl-list" id="xl-cols"></div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-btn-row">
+      <button id="xl-cancel" class="action-btn">Cancel</button>
+      <button id="xl-save"   class="action-btn suggested">Save</button>
+    </div>
+  </div>
+</div>
+
+<!-- ══ SHOOTING DAY (asked when a project opens) ═════════════════════════════ -->
+<div id="day-overlay" class="overlay hidden">
+  <div class="modal day-modal" role="dialog" aria-modal="true">
+    <div class="modal-header">Shooting day</div>
+    <div id="day-message" class="prompt-message"></div>
+    <input class="modal-input" id="day-input" type="text" placeholder="e.g. J01, Day 1" spellcheck="false" />
+    <div class="modal-btn-row">
+      <button id="day-keep" class="action-btn">Keep</button>
+      <button id="day-ok"   class="action-btn suggested">OK</button>
+    </div>
+  </div>
 </div>
 
 <!-- ══ COMMENT MODAL ════════════════════════════════════════════════════════════ -->

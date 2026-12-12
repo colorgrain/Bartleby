@@ -1782,6 +1782,114 @@ body[data-os="windows"] .win-controls .win-btn:last-child { border-top-right-rad
 .ctx-item.danger:hover { background: var(--error); color: #fff; }
 .ctx-item.danger:disabled:hover { background: transparent; color: var(--error); }
 
+/* ── Projects ─────────────────────────────────────────────────────────────
+   Title-bar button (project name · shooting day), the Projects window and
+   the shooting-day question. */
+#project-btn {
+  display:       inline-flex;
+  align-items:   center;
+  gap:           8px;
+  height:        34px;
+  max-width:     30%;
+  margin-left:   4px;
+  padding:       0 12px 0 8px;
+  border-radius: var(--radius-sm);
+  color:         var(--titlebar-txt);
+  font-size:     13px;
+  font-weight:   600;
+}
+#project-btn:hover { background: rgba(128,128,128,0.15); }
+#project-btn svg   { width: 20px; height: 20px; flex-shrink: 0; color: var(--titlebar-txt); }
+#project-btn span  { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#project-btn.none span { font-weight: 400; color: var(--text-dim); }
+#project-btn:not(.none) svg { color: var(--accent); }
+
+.project-modal { width: 640px; }
+.pj-view { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+.pj-view.hidden { display: none; }
+.pj-day-row { display: flex; align-items: center; gap: 10px; }
+.pj-day-row .struct-field { flex: 1; }
+.pj-new-row { display: flex; gap: 8px; }
+.pj-new-row .modal-input { flex: 1; }
+
+.pj-list {
+  display:        flex;
+  flex-direction: column;
+  gap:            2px;
+  max-height:     280px;
+  overflow-y:     auto;
+  padding:        4px;
+  border:         1px solid var(--card-border);
+  border-radius:  var(--radius-sm);
+  background:     var(--card-bg);
+  outline:        none;
+}
+.pj-item {
+  display:       flex;
+  align-items:   baseline;
+  gap:           10px;
+  width:         100%;
+  text-align:    left;
+  padding:       8px 10px;
+  border-radius: var(--radius-sm);
+  color:         var(--text);
+  background:    transparent;
+}
+.pj-item:hover { background: rgba(128,128,128,0.12); }
+.pj-item.selected { background: var(--accent); color: #fff; }
+.pj-item.selected .pj-item-meta { color: rgba(255,255,255,0.85); }
+.pj-item-name { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pj-item-meta { font-size: 12px; color: var(--text-dim); white-space: nowrap; }
+.pj-empty { padding: 14px 10px; color: var(--text-dim); font-size: 13px; text-align: center; }
+
+.pj-days { overflow-x: auto; }
+.pj-days table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.pj-days th, .pj-days td { padding: 5px 8px; text-align: right; white-space: nowrap; }
+.pj-days th:first-child, .pj-days td:first-child,
+.pj-days th:nth-child(2), .pj-days td:nth-child(2) { text-align: left; }
+.pj-days th { font-size: 11px; font-weight: 700; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.05em; border-bottom: 1px solid var(--separator); }
+.pj-days tr.pj-current td { font-weight: 700; }
+.pj-days tr.pj-total td { border-top: 1px solid var(--separator); font-weight: 700; }
+.pj-days td.pj-issues { color: #dc2626; }
+
+.day-modal { width: 380px; }
+
+.excel-modal { width: 760px; }
+.xl-layout { display: grid; grid-template-columns: 240px 1fr; gap: 16px; align-items: start; }
+.xl-side, .xl-main { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.xl-add-row { display: flex; gap: 6px; }
+.xl-add-row select { flex: 1; min-width: 0; }
+.xl-sheet-head { display: flex; align-items: center; justify-content: space-between; margin-top: 4px; }
+.xl-sheet-head .flat-btn { padding: 2px 8px; font-size: 12px; }
+.xl-main .struct-field-label { min-width: 0; }
+.xl-list {
+  display:        flex;
+  flex-direction: column;
+  gap:            1px;
+  padding:        4px;
+  border:         1px solid var(--card-border);
+  border-radius:  var(--radius-sm);
+  background:     var(--card-bg);
+}
+.xl-row { display: flex; align-items: center; gap: 4px; padding: 2px 4px 2px 8px; border-radius: var(--radius-sm); }
+.xl-row:hover { background: rgba(128,128,128,0.10); }
+.xl-row .toggle-label { flex: 1; min-width: 0; font-size: 13px; }
+.xl-row.off .toggle-label { color: var(--text-dim); }
+.xl-sheet-row { cursor: pointer; padding-top: 4px; padding-bottom: 4px; }
+.xl-sheet-row.selected { background: var(--accent); color: #fff; }
+.xl-sheet-row.selected .xl-move, .xl-sheet-row.selected .xl-sheet-kind { color: rgba(255,255,255,0.85); }
+.xl-sheet-label { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.xl-sheet-name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.xl-sheet-kind { font-size: 11px; color: var(--text-dim); }
+.xl-move { width: 26px; height: 26px; padding: 0; display: inline-flex; align-items: center; justify-content: center; color: var(--text-dim); flex-shrink: 0; }
+.xl-move:hover:not(:disabled) { background: rgba(128,128,128,0.15); color: var(--text); }
+.xl-move svg { width: 14px; height: 14px; }
+.xl-move.up svg   { transform: rotate(-90deg); }
+.xl-move.down svg { transform: rotate(90deg); }
+.xl-move.del svg  { width: 12px; height: 12px; }
+.xl-move:disabled { visibility: hidden; }
+@media (max-width: 760px) { .xl-layout { grid-template-columns: 1fr; } }
+
 /* ── Control sizes ────────────────────────────────────────────────────────────
    Larger hit areas and icons (title bar 56 px, 24 px icons, 34 px icon
    buttons), closer to FilmScope's proportions. Kept together here so the scale

@@ -410,6 +410,7 @@ ureq = "3"
 # semver: version order for the update check (0.1.0-9 < 0.1.0-12 < 0.1.0,
 # 1.0.1-1 < 1.0.1-2 < 1.0.1). Already a dependency of Tauri.
 semver = "1"
+rust_xlsxwriter = "0.105"
 
 # ── libc: POSIX system call bindings (Linux and macOS only) ──────────────────
 #

@@ -72,6 +72,18 @@ pub struct FolderVar {
     pub values: Vec<String>,
 }
 
+/// One sheet of the journal's Excel export.
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ExcelSheet {
+    /// Tab name (made valid and unique at export).
+    pub name: String,
+    /// `"journal"` (copies grouped by day), `"copies"` (flat list) or `"days"`.
+    pub kind: String,
+    /// Column ids in order; empty = the kind's defaults.
+    pub columns: Vec<String>,
+}
+
 /// A user-saved colour theme (Settings → Appearance → "Save as…").
 ///
 /// Only the four base colours are stored; every other CSS token (borders,
@@ -361,6 +373,16 @@ pub struct Settings {
     #[serde(default)] pub folder_cameras:   Vec<String>,
     #[serde(default)] pub folder_types:     Vec<String>,
     #[serde(default)] pub folder_recorders: Vec<String>,
+
+    // ── Projects (see project.rs) ─────────────────────────────────────────────
+    /// Id of the project open at the last exit, offered first at launch.
+    /// Empty when Bartleby was used without a project.
+    #[serde(default)] pub last_project: String,
+    /// Show the project chooser at launch.
+    pub project_prompt: bool,
+    /// Sheets of the journal's Excel export (see project.rs). Empty = one
+    /// "Journal" sheet with the default columns.
+    #[serde(default)] pub excel_sheets: Vec<ExcelSheet>,
 }
 
 // ── Default values ────────────────────────────────────────────────────────────
@@ -435,6 +457,9 @@ impl Default for Settings {
             // Folder-structure templates — empty/neutral defaults; opt-in feature.
             folder_var_date_format: "%Y-%m-%d".to_string(),
             folder_shoot_day:       String::new(),
+            last_project:           String::new(),
+            project_prompt:         true,
+            excel_sheets:           Vec::new(),
             folder_variables:       Vec::new(),
             folder_presets:         Vec::new(),
             checksum_name_template: String::new(),

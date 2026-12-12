@@ -344,12 +344,78 @@ pub enum Msg {
     /// Operation complete: (success: bool, one-line summary for the status bar).
     /// After sending Done, the engine thread exits.
     Done(bool, String),
+    /// Figures of the finished job for the project journal. Sent just before
+    /// `Done` once the copy phase has run (not on an early failure).
+    Stats(JobStats),
     /// Pre-copy prompt: one or more destinations already contain files.
     /// The engine blocks on `reply_rx.recv()` until the user responds.
     NonEmptyDest(Vec<String>),
     /// Pre-copy prompt: specific files already exist in a destination.
     /// Same blocking mechanism as `NonEmptyDest`.
     Conflicts(Vec<ConflictInfo>),
+}
+
+/// What a finished job leaves in the project journal (see `project.rs`).
+#[derive(Debug, Clone, Default)]
+pub struct JobStats {
+    /// Files copied (skipped conflicts excluded).
+    pub files: u64,
+    /// Bytes of those files (one copy of the source).
+    pub bytes: u64,
+    /// Video clips (an image sequence counts once) and their total duration
+    /// in seconds. `None` when no metadata was read.
+    pub clips: Option<u64>,
+    pub footage_secs: Option<u64>,
+    /// Camera models found in the metadata, most frequent first.
+    pub cameras: Vec<String>,
+    /// Reel names found in the metadata, in file order.
+    pub reels: Vec<String>,
+    /// Copy, flush and verification errors.
+    pub errors: u64,
+}
+
+/// `"01:32:07"` or `"03:45"` (metadata::FileMeta::duration) → seconds.
+fn duration_secs(d: &str) -> Option<u64> {
+    let parts: Vec<u64> = d.split(':').map(|p| p.trim().parse::<u64>().ok()).collect::<Option<_>>()?;
+    match parts.as_slice() {
+        [h, m, s] => Some(h * 3600 + m * 60 + s),
+        [m, s]    => Some(m * 60 + s),
+        _         => None,
+    }
+}
+
+/// Clips, footage and cameras of a job, from the metadata read for the
+/// reports. Frames of an image sequence share one entry.
+fn clip_stats(copied: &[(PathBuf, String)], meta: &[(String, metadata::FileMeta)], have_meta: bool)
+    -> (Option<u64>, Option<u64>, Vec<String>, Vec<String>)
+{
+    if !have_meta { return (None, None, Vec::new(), Vec::new()); }
+    let mut reels: Vec<String> = Vec::new();
+    for (_, m) in meta {
+        let r = m.reel.trim();
+        if !r.is_empty() && !reels.iter().any(|x| x == r) { reels.push(r.to_string()); }
+    }
+    let mut seen_seq = std::collections::HashSet::new();
+    let (mut clips, mut secs) = (0u64, 0u64);
+    let mut cams: Vec<(String, usize)> = Vec::new();
+    for ((path, _), (_, m)) in copied.iter().zip(meta) {
+        if let Some(k) = metadata::sequence_key(path) {
+            if !seen_seq.insert(k) { continue; }
+        }
+        let Some(d) = duration_secs(&m.duration) else { continue; };
+        if m.resolution.is_empty() { continue; } // audio file, not a clip
+        clips += 1;
+        secs += d;
+        let cam = m.camera.trim();
+        if !cam.is_empty() {
+            match cams.iter_mut().find(|(c, _)| c == cam) {
+                Some(e) => e.1 += 1,
+                None => cams.push((cam.to_string(), 1)),
+            }
+        }
+    }
+    cams.sort_by(|a, b| b.1.cmp(&a.1));
+    (Some(clips), Some(secs), cams.into_iter().map(|(c, _)| c).collect(), reels)
 }
 
 /// User replies sent from the UI thread back to the blocked copy engine.
@@ -450,6 +516,7 @@ pub fn run(
     report_name_override:   String,
     report_subfolder:       String,
     settings:          Settings,
+    collect_meta:      bool,
     tx:                Sender<Msg>,
     reply_rx:          std::sync::mpsc::Receiver<Reply>,
     pc:                Arc<PauseCancel>,
@@ -1077,10 +1144,13 @@ pub fn run(
     log(&tx, &format!("\n── Phase 1 complete {} ─────────────────────\n", ts(&start)));
 
     // ── Metadata extraction (only when CSV, PDF, or HTML is requested) ───────
-    if gen_csv || gen_pdf || gen_html {
+    // Metadata feeds the reports and, with a project open, the journal
+    // (clips, footage, cameras).
+    let have_meta = gen_csv || gen_pdf || gen_html || collect_meta;
+    if have_meta {
         log(&tx, &format!("\n── Metadata {} ─────────────────────────────\n", ts(&start)));
     }
-    let meta_entries: Vec<(String, metadata::FileMeta)> = if gen_csv || gen_pdf || gen_html {
+    let meta_entries: Vec<(String, metadata::FileMeta)> = if have_meta {
         // Image sequences (DPX / EXR / ARRIRAW): mediainfo on the first frame
         // of each sequence only; the other frames reuse its media fields.
         let mut first_of_seq: std::collections::HashMap<(PathBuf, String), usize> =
@@ -1118,6 +1188,14 @@ pub fn run(
     };
 
     // ── Copy-only path ────────────────────────────────────────────────────────
+    let (clips, footage_secs, cameras, reels) = clip_stats(&copied, &meta_entries, have_meta);
+    let job_stats = |errors: usize| JobStats {
+        files: copied.len() as u64,
+        bytes: copied_sizes.iter().sum(),
+        clips, footage_secs, cameras: cameras.clone(), reels: reels.clone(),
+        errors: errors as u64,
+    };
+
     if !verify {
         let no_hashes: Vec<(FileHashes, Vec<bool>)> =
             copied_dst_ok.iter().map(|ok| (FileHashes::default(), ok.clone())).collect();
@@ -1131,6 +1209,7 @@ pub fn run(
         log_failed_copies(&tx, &copy_failed, flush_errors);
         let _ = tx.send(Msg::Progress(1.0, "Done".into(), None));
         let total_errors = copy_errors + flush_errors;
+        let _ = tx.send(Msg::Stats(job_stats(total_errors)));
         if total_errors == 0 {
             let summary = format!("✓  {} file(s) copied to {} destination(s) — no verification",
                 copied.len(), destinations.len());
@@ -1351,6 +1430,7 @@ pub fn run(
 
     let total_errors = copy_errors + flush_errors + verify_errors;
     let _ = tx.send(Msg::Progress(1.0, "Done".into(), None));
+    let _ = tx.send(Msg::Stats(job_stats(total_errors)));
     let hash_label = if verify {
         format!(" — {} verified", hash_algo.log_name())
     } else {
@@ -3003,7 +3083,7 @@ mod tests {
             run(src, dsts, algo, false, false, false, mhl, subfolder,
                 String::new(), String::new(), String::new(),
                 String::new(), String::new(), String::new(),
-                Settings::default(), tx, reply_rx, pc)
+                Settings::default(), false, tx, reply_rx, pc)
         });
         let mut logs = String::new();
         let result = loop {
@@ -3014,7 +3094,7 @@ mod tests {
                 Msg::NonEmptyDest(_) => {
                     reply_tx.send(Reply::Continue).unwrap();
                 }
-                Msg::Progress(..) => {}
+                Msg::Progress(..) | Msg::Stats(_) => {}
             }
         };
         h.join().unwrap();
@@ -3209,6 +3289,82 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    // The journal gets the job's figures just before Done.
+    #[test]
+    fn stats_are_sent_before_done() {
+        let root = tmp_dir("stats");
+        let src = make_source(&root);
+        let dst = root.join("dst");
+        let (tx, rx) = mpsc::channel();
+        let (_reply_tx, reply_rx) = mpsc::channel();
+        let h = std::thread::spawn(move || run(src, vec![dst], HashAlgo::Xxh64,
+            false, false, false, false, false,
+            String::new(), String::new(), String::new(), String::new(), String::new(), String::new(),
+            Settings::default(), true, tx, reply_rx, PauseCancel::new()));
+        let mut stats = None;
+        let ok = loop {
+            match rx.recv_timeout(Duration::from_secs(60)).expect("engine timed out") {
+                Msg::Stats(st) => stats = Some(st),
+                Msg::Done(ok, _) => break ok,
+                _ => {}
+            }
+        };
+        h.join().unwrap();
+        assert!(ok);
+        let st = stats.expect("no Stats before Done");
+        assert_eq!(st.errors, 0);
+        assert!(st.files >= 2 && st.bytes > 0, "{st:?}");
+        // Metadata was read (collect_meta) but these files are not clips.
+        assert_eq!(st.clips, Some(0));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Real media → journal → Excel, to look at by hand:
+    /// `BARTLEBY_JOURNAL_SRC=… BARTLEBY_JOURNAL_DST=… cargo test journal_fixture -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn journal_fixture() {
+        let src = PathBuf::from(std::env::var("BARTLEBY_JOURNAL_SRC").expect("BARTLEBY_JOURNAL_SRC"));
+        let dst = PathBuf::from(std::env::var("BARTLEBY_JOURNAL_DST").expect("BARTLEBY_JOURNAL_DST"));
+        let (tx, rx) = mpsc::channel();
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let (s, d) = (src.clone(), dst.clone());
+        let h = std::thread::spawn(move || run(s, vec![d], HashAlgo::Xxh64,
+            false, false, false, false, true,
+            String::new(), String::new(), String::new(), String::new(), String::new(), String::new(),
+            Settings::default(), true, tx, reply_rx, PauseCancel::new()));
+        let mut stats = None;
+        let (ok, summary) = loop {
+            match rx.recv_timeout(Duration::from_secs(600)).expect("engine timed out") {
+                Msg::Stats(st) => stats = Some(st),
+                Msg::Done(ok, s) => break (ok, s),
+                Msg::NonEmptyDest(_) | Msg::Conflicts(_) => reply_tx.send(Reply::Continue).unwrap(),
+                _ => {}
+            }
+        };
+        h.join().unwrap();
+        let st = stats.expect("no stats");
+        println!("{ok} {summary}\n{st:?}");
+        let rec = crate::project::JobRecord {
+            day: "J01".into(), started_at: crate::project::now_local(), finished_at: crate::project::now_local(),
+            label: src.file_name().unwrap().to_string_lossy().into(), source: src.display().to_string(),
+            destinations: vec![dst.display().to_string()], camera: st.cameras.join(", "),
+            reel: st.reels.join(", "),
+            files: st.files, bytes: st.bytes, clips: st.clips, footage_secs: st.footage_secs,
+            hash_algo: "xxh64".into(), status: if ok { "ok" } else { "errors" }.into(),
+            summary, ..Default::default()
+        };
+        crate::project::export_xlsx(&dst.join("journal.xlsx"), "Fixture", &[rec], &[]).unwrap();
+        println!("{}", dst.join("journal.xlsx").display());
+    }
+
+    #[test]
+    fn durations_parse() {
+        assert_eq!(duration_secs("01:32:07"), Some(5527));
+        assert_eq!(duration_secs("03:45"), Some(225));
+        assert_eq!(duration_secs(""), None);
+    }
+
     // A reply sent when no prompt was waiting (double click, late answer)
     // must not be taken as the answer to the next prompt.
     #[test]
@@ -3226,7 +3382,7 @@ mod tests {
             run(src, vec![dst], HashAlgo::None, false, false, false, false, false,
                 String::new(), String::new(), String::new(),
                 String::new(), String::new(), String::new(),
-                Settings::default(), tx, reply_rx, pc)
+                Settings::default(), false, tx, reply_rx, pc)
         });
         let ok = loop {
             match rx.recv_timeout(Duration::from_secs(60)).unwrap() {
@@ -3309,7 +3465,7 @@ mod tests {
         let h = std::thread::spawn(move || run(s, vec![a, b], HashAlgo::Xxh64,
             false, true, true, false, true,
             String::new(), String::new(), String::new(), String::new(), String::new(), String::new(),
-            Settings::default(), tx, reply_rx, PauseCancel::new()));
+            Settings::default(), false, tx, reply_rx, PauseCancel::new()));
         let mut logs = String::new();
         let ok = loop {
             match rx.recv_timeout(Duration::from_secs(120)).unwrap() {
@@ -3360,13 +3516,13 @@ mod tests {
         let (reply_tx, reply_rx) = mpsc::channel();
         let h = std::thread::spawn(move || run(src, vec![dst], algo, reports, reports, reports, true, true,
             String::new(), String::new(), String::new(), String::new(), String::new(), String::new(),
-            Settings::default(), tx, reply_rx, PauseCancel::new()));
+            Settings::default(), false, tx, reply_rx, PauseCancel::new()));
         let (ok, summary) = loop {
             match rx.recv_timeout(Duration::from_secs(600)).expect("engine timed out") {
                 Msg::Log(l) => print!("{l}"),
                 Msg::Done(ok, s) => break (ok, s),
                 Msg::NonEmptyDest(_) | Msg::Conflicts(_) => reply_tx.send(Reply::Continue).unwrap(),
-                Msg::Progress(..) => {}
+                Msg::Progress(..) | Msg::Stats(_) => {}
             }
         };
         h.join().unwrap();

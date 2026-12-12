@@ -468,7 +468,7 @@ document.getElementById('ap-name-ok').addEventListener('click', async function()
 // "app-close-requested" guard below, which warns if a copy is running.
 BartlebyAppearance.initChrome({
     titlebar:   document.getElementById('titlebar'),
-    titleAfter: document.getElementById('side-toggle-btn'),
+    titleAfter: document.getElementById('project-btn'),
     title:      'Bartleby'
 });
 
@@ -553,6 +553,7 @@ document.getElementById('settings-save').addEventListener('click', async functio
     refreshPreviewSoon();
     await persistSettings();
     broadcastAppearance();
+    refreshProjectState(); // the shooting day may have changed
 });
 
 // Tab switching.
@@ -1406,6 +1407,10 @@ async function registerListeners() {
         }
     }));
 
+    unlisteners.push(await listen('journal-updated', function() {
+        refreshProjectState();
+    }));
+
     unlisteners.push(await listen('copy-log', function(event) {
         appendLog(event.payload.line);
     }));
@@ -1460,6 +1465,8 @@ async function runJob(job) {
                     report_name_override:   resolveNameTemplate(job.reportName      || '', srcBase),
                     report_subfolder:       resolveNameTemplate(job.reportSubfolder || '', srcBase),
                     report_columns:    job.columns || null,
+                    journal_label:     job.name || '',
+                    journal_camera:    (job.jobvars && (job.jobvars.camera || job.jobvars.cam)) || '',
                 }
             });
         } catch(e) {
@@ -1848,6 +1855,537 @@ function addPromptBtn(row, label, reply, suggested, danger, resolve) {
     });
     row.appendChild(btn);
 }
+
+// ── Projects ──────────────────────────────────────────────────────────────────
+// A project is a film (project.rs): its own report header, variables, presets,
+// report defaults and shooting day, plus a journal of every copy. Rust swaps
+// the project's settings in and out; here we only re-read them (loadSettings).
+var projectState = null;   // get_project_state(), null without a project
+var pjSelectedId = null;   // selected row in the project list
+
+function fmtBytes(b) {
+    if (!b) return '0 GB';
+    return b >= 1e12 ? (b / 1e12).toFixed(2) + ' TB' : (b / 1e9).toFixed(1) + ' GB';
+}
+
+function fmtSpan(secs) {
+    secs = Math.round(secs || 0);
+    var h = Math.floor(secs / 3600), m = Math.floor(secs % 3600 / 60), s = secs % 60;
+    return h + ':' + (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+}
+
+// "J09" → "J10", "Day 9" → "Day 10"; null without a trailing number
+// (same rule as project::next_day).
+function nextShootDay(day) {
+    var m = /^(.*?)(\d+)$/.exec(day || '');
+    if (!m) return null;
+    var n = String(parseInt(m[2], 10) + 1);
+    while (n.length < m[2].length) n = '0' + n;
+    return m[1] + n;
+}
+
+function updateProjectButton() {
+    var btn   = document.getElementById('project-btn');
+    var label = document.getElementById('project-btn-label');
+    if (projectState) {
+        var day = projectState.current_day;
+        label.textContent = projectState.name + (day ? ' · ' + day : '');
+        btn.title = 'Project: ' + projectState.name + (day ? ' — shooting day ' + day : '');
+        btn.classList.remove('none');
+    } else {
+        label.textContent = 'No project';
+        btn.title = 'Projects';
+        btn.classList.add('none');
+    }
+}
+
+async function refreshProjectState() {
+    try { projectState = await invoke('get_project_state'); } catch(e) { projectState = null; }
+    updateProjectButton();
+    var overlay = document.getElementById('project-overlay');
+    if (!overlay.classList.contains('hidden') &&
+        !document.getElementById('pj-view-current').classList.contains('hidden')) {
+        renderProjectCurrent();
+    }
+}
+
+async function openProject(id) {
+    try {
+        projectState = await invoke('open_project', { id: id });
+    } catch(e) {
+        alert('The project could not be opened: ' + e);
+        return false;
+    }
+    await loadSettings();
+    updateProjectButton();
+    refreshPreviewSoon();
+    await askShootingDay();
+    return true;
+}
+
+async function createProject(name) {
+    try {
+        projectState = await invoke('create_project', { name: name });
+    } catch(e) {
+        alert('The project could not be created: ' + e);
+        return false;
+    }
+    await loadSettings();
+    updateProjectButton();
+    refreshPreviewSoon();
+    await askShootingDay();
+    return true;
+}
+
+async function closeProject() {
+    try {
+        await invoke('close_project');
+    } catch(e) {
+        alert('The project could not be closed: ' + e);
+        return false;
+    }
+    projectState = null;
+    await loadSettings();
+    updateProjectButton();
+    refreshPreviewSoon();
+    return true;
+}
+
+async function setShootDay(day) {
+    if (!currentSettings) return;
+    currentSettings.folder_shoot_day = (day || '').trim();
+    await persistSettings();
+    refreshPreviewSoon();
+    await refreshProjectState();
+}
+
+// Asked when a project opens: no day yet, or the current day already has
+// copies from an earlier date (Rust suggests the next one). A night shoot
+// past midnight keeps its day with "Keep".
+function askShootingDay() {
+    return new Promise(function(resolve) {
+        if (!projectState) { resolve(); return; }
+        var cur = projectState.current_day || '';
+        var sug = projectState.suggested_day || '';
+        if (cur && sug === cur) { resolve(); return; }
+
+        var overlay = document.getElementById('day-overlay');
+        var input   = document.getElementById('day-input');
+        var keepBtn = document.getElementById('day-keep');
+        document.getElementById('day-message').textContent = cur
+            ? 'The copies of ' + cur + ' were made on an earlier date. Is this a new shooting day?'
+            : 'Which shooting day is it? It is written with each copy in the journal, and used by %day.';
+        input.value = sug || cur;
+        keepBtn.textContent = cur ? 'Keep ' + cur : 'Later';
+
+        function close(value) {
+            overlay.classList.add('hidden');
+            document.removeEventListener('keydown', onKey, true);
+            document.getElementById('day-ok').onclick = null;
+            keepBtn.onclick = null;
+            if (value !== null && value.trim() !== cur) {
+                setShootDay(value).then(resolve);
+            } else {
+                resolve();
+            }
+        }
+        function onKey(e) {
+            if (e.key === 'Escape') { e.stopPropagation(); close(null); }
+            else if (e.key === 'Enter') { e.preventDefault(); close(input.value); }
+        }
+        document.getElementById('day-ok').onclick = function() { close(input.value); };
+        keepBtn.onclick = function() { close(null); };
+        document.addEventListener('keydown', onKey, true);
+        overlay.classList.remove('hidden');
+        input.focus();
+        input.select();
+    });
+}
+
+function showProjectWindow(view) {
+    var current = view !== 'list' && projectState;
+    document.getElementById('pj-view-current').classList.toggle('hidden', !current);
+    document.getElementById('pj-view-list').classList.toggle('hidden', !!current);
+    document.getElementById('project-overlay').classList.remove('hidden');
+    if (current) renderProjectCurrent(); else renderProjectList();
+}
+
+function hideProjectWindow() {
+    document.getElementById('project-overlay').classList.add('hidden');
+}
+
+function renderProjectCurrent() {
+    var p = projectState;
+    if (!p) { showProjectWindow('list'); return; }
+    document.getElementById('pj-name').textContent = p.name;
+    var dayEl = document.getElementById('pj-day');
+    if (document.activeElement !== dayEl) dayEl.value = p.current_day || '';
+
+    var box = document.getElementById('pj-days');
+    if (!p.days.length) {
+        box.innerHTML = '<div class="pj-empty">No copy yet. Every copy made while this project is open is written here.</div>';
+        return;
+    }
+    var tot = { cards: 0, files: 0, bytes: 0, clips: 0, footage: 0, issues: 0 };
+    var rows = p.days.map(function(d) {
+        tot.cards += d.cards; tot.files += d.files; tot.bytes += d.bytes;
+        tot.clips += d.clips; tot.footage += d.footage_secs; tot.issues += d.issues;
+        return '<tr' + (d.day === p.current_day ? ' class="pj-current"' : '') + '>' +
+            '<td>' + escHtml(d.day || '—') + '</td>' +
+            '<td>' + escHtml(d.dates[0] || '') + '</td>' +
+            '<td>' + d.cards + '</td>' +
+            '<td>' + d.files + '</td>' +
+            '<td>' + fmtBytes(d.bytes) + '</td>' +
+            '<td>' + d.clips + '</td>' +
+            '<td>' + fmtSpan(d.footage_secs) + '</td>' +
+            '<td' + (d.issues ? ' class="pj-issues"' : '') + '>' + d.issues + '</td></tr>';
+    });
+    box.innerHTML = '<table><thead><tr><th>Day</th><th>Date</th><th>Cards</th><th>Files</th>' +
+        '<th>Size</th><th>Clips</th><th>Footage</th><th>Issues</th></tr></thead><tbody>' +
+        rows.join('') +
+        '<tr class="pj-total"><td>Total</td><td>' + p.days.length + ' day(s)</td><td>' + tot.cards +
+        '</td><td>' + tot.files + '</td><td>' + fmtBytes(tot.bytes) + '</td><td>' + tot.clips +
+        '</td><td>' + fmtSpan(tot.footage) + '</td><td' + (tot.issues ? ' class="pj-issues"' : '') + '>' +
+        tot.issues + '</td></tr></tbody></table>';
+}
+
+async function renderProjectList() {
+    var list = [];
+    try { list = await invoke('list_projects'); } catch(e) {}
+    var box = document.getElementById('pj-list');
+    var ids = list.map(function(p) { return p.id; });
+    if (ids.indexOf(pjSelectedId) < 0) {
+        var pref = projectState ? projectState.id : (currentSettings && currentSettings.last_project);
+        pjSelectedId = ids.indexOf(pref) >= 0 ? pref : (ids[0] || null);
+    }
+    box.innerHTML = '';
+    if (!list.length) {
+        box.innerHTML = '<div class="pj-empty">No project yet. Create one below.</div>';
+    }
+    list.forEach(function(p) {
+        var item = document.createElement('button');
+        item.className = 'pj-item' + (p.id === pjSelectedId ? ' selected' : '');
+        item.dataset.id = p.id;
+        var meta = [];
+        if (p.day) meta.push(p.day);
+        meta.push(p.jobs + (p.jobs === 1 ? ' copy' : ' copies'));
+        if (p.last_opened) meta.push('opened ' + p.last_opened.slice(0, 10));
+        if (projectState && projectState.id === p.id) meta.unshift('open');
+        item.innerHTML = '<span class="pj-item-name"></span><span class="pj-item-meta"></span>';
+        item.querySelector('.pj-item-name').textContent = p.name;
+        item.querySelector('.pj-item-meta').textContent = meta.join(' · ');
+        item.addEventListener('click', function() { selectProjectItem(p.id); });
+        item.addEventListener('dblclick', function() { selectProjectItem(p.id); projectOpenSelected(); });
+        box.appendChild(item);
+    });
+    document.getElementById('pj-without').textContent = projectState ? 'Close project' : 'Work without a project';
+    document.getElementById('pj-prompt').checked = !currentSettings || currentSettings.project_prompt !== false;
+    updateProjectOpenBtn();
+}
+
+function selectProjectItem(id) {
+    pjSelectedId = id;
+    document.querySelectorAll('#pj-list .pj-item').forEach(function(el) {
+        el.classList.toggle('selected', el.dataset.id === id);
+    });
+    updateProjectOpenBtn();
+}
+
+function updateProjectOpenBtn() {
+    var btn = document.getElementById('pj-open');
+    btn.disabled = !pjSelectedId;
+    btn.textContent = projectState && projectState.id === pjSelectedId ? 'Back to project' : 'Open';
+}
+
+async function projectOpenSelected() {
+    if (!pjSelectedId) return;
+    if (projectState && projectState.id === pjSelectedId) { showProjectWindow('current'); return; }
+    hideProjectWindow();
+    if (!await openProject(pjSelectedId)) showProjectWindow('list');
+}
+
+// At launch: the project list, or straight into the last project when the
+// list is turned off.
+async function initProjects() {
+    updateProjectButton();
+    if (!currentSettings) return;
+    if (currentSettings.project_prompt !== false) { showProjectWindow('list'); return; }
+    if (currentSettings.last_project) await openProject(currentSettings.last_project);
+}
+
+document.getElementById('project-btn').addEventListener('click', function() {
+    showProjectWindow(projectState ? 'current' : 'list');
+});
+document.getElementById('pj-done').addEventListener('click', hideProjectWindow);
+document.getElementById('pj-switch').addEventListener('click', function() { showProjectWindow('list'); });
+document.getElementById('pj-folder').addEventListener('click', function() {
+    if (projectState) invoke('open_path', { path: projectState.dir }).catch(function(e) { alert(e); });
+});
+document.getElementById('pj-day').addEventListener('change', function() { setShootDay(this.value); });
+document.getElementById('pj-day').addEventListener('keydown', function(e) {
+    if (e.key === 'Enter') { e.preventDefault(); this.blur(); }
+});
+document.getElementById('pj-day-next').addEventListener('click', function() {
+    var input = document.getElementById('pj-day');
+    var next = nextShootDay(input.value.trim());
+    if (!next) { input.focus(); return; }
+    input.value = next;
+    setShootDay(next);
+});
+
+document.getElementById('pj-export').addEventListener('click', async function() {
+    if (!projectState) return;
+    var date = new Date();
+    var stamp = date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' +
+                String(date.getDate()).padStart(2, '0');
+    var file = sanitizeSegment(projectState.name + '_journal_' + stamp) + '.xlsx';
+    var path = await window.__TAURI__.dialog.save({
+        defaultPath: homeDir ? homeDir + '/' + file : file,
+        filters: [{ name: 'Excel workbook', extensions: ['xlsx'] }],
+    });
+    if (!path) return;
+    if (!/\.xlsx$/i.test(path)) path += '.xlsx';
+    try {
+        await invoke('export_project_journal', { path: path });
+    } catch(e) {
+        alert('The journal could not be exported: ' + e);
+        return;
+    }
+    var v = await showChoice('Journal exported', path, [
+        { label: 'Show in file manager', value: 'show' },
+        { label: 'OK', value: 'ok', kind: 'suggested' },
+    ]);
+    if (v === 'show') invoke('reveal_path', { path: path }).catch(function() {});
+});
+
+document.getElementById('pj-open').addEventListener('click', projectOpenSelected);
+document.getElementById('pj-without').addEventListener('click', async function() {
+    if (projectState && !await closeProject()) return;
+    hideProjectWindow();
+});
+document.getElementById('pj-create').addEventListener('click', async function() {
+    var input = document.getElementById('pj-new-name');
+    var name = input.value.trim();
+    if (!name) { input.focus(); return; }
+    hideProjectWindow();
+    if (await createProject(name)) { input.value = ''; } else { showProjectWindow('list'); }
+});
+document.getElementById('pj-new-name').addEventListener('keydown', function(e) {
+    if (e.key === 'Enter') { e.preventDefault(); document.getElementById('pj-create').click(); }
+});
+document.getElementById('pj-prompt').addEventListener('change', function() {
+    if (!currentSettings) return;
+    currentSettings.project_prompt = this.checked;
+    persistSettings();
+});
+document.getElementById('pj-list').addEventListener('keydown', function(e) {
+    var items = Array.from(this.querySelectorAll('.pj-item'));
+    var i = items.findIndex(function(el) { return el.dataset.id === pjSelectedId; });
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        var next = items[Math.max(0, Math.min(items.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))];
+        if (next) { selectProjectItem(next.dataset.id); next.scrollIntoView({ block: 'nearest' }); }
+    } else if (e.key === 'Enter') {
+        e.preventDefault();
+        projectOpenSelected();
+    }
+});
+// Escape closes the window; at launch that means working without a project.
+document.addEventListener('keydown', function(e) {
+    if (e.key !== 'Escape') return;
+    if (document.getElementById('project-overlay').classList.contains('hidden')) return;
+    if (!document.getElementById('confirm-overlay').classList.contains('hidden')) return;
+    hideProjectWindow();
+});
+
+// ── Excel sheets (per project) ────────────────────────────────────────────────
+// The sheets of the journal export, in order, each with a kind and its
+// columns. The kinds and their column catalogues come from Rust
+// (project::sheet_kinds); the choice is kept in the project-scoped setting
+// excel_sheets ([] = one "Journal" sheet with the default columns; a sheet's
+// [] columns = its kind's defaults). Nothing is written before Save.
+var xlKinds = null;   // [{kind, title, description, columns: [{id, title, default}], defaults: [ids]}]
+var xlDraft = null;   // [{name, kind, rows: [{id, title, on}]}] in display order
+var xlSel   = 0;      // selected sheet
+
+function xlKind(kind) {
+    return xlKinds.find(function(k) { return k.kind === kind; }) || xlKinds[0];
+}
+
+// Chosen columns first, in their order, then the others in catalogue order.
+function xlRows(kind, chosen) {
+    var k = xlKind(kind);
+    var ids = (chosen || []).filter(function(id, i, a) {
+        return a.indexOf(id) === i && k.columns.some(function(c) { return c.id === id; });
+    });
+    if (!ids.length) ids = k.defaults.slice();
+    var rows = ids.map(function(id) {
+        var c = k.columns.find(function(x) { return x.id === id; });
+        return { id: id, title: c.title, on: true };
+    });
+    k.columns.forEach(function(c) {
+        if (ids.indexOf(c.id) < 0) rows.push({ id: c.id, title: c.title, on: false });
+    });
+    return rows;
+}
+
+function xlChosen(sheet) {
+    var ids = sheet.rows.filter(function(r) { return r.on; }).map(function(r) { return r.id; });
+    // The default set is stored as [] so it follows future defaults.
+    return ids.join() === xlKind(sheet.kind).defaults.join() ? [] : ids;
+}
+
+function xlMoveButtons(list, i, onMove, extra) {
+    var out = [];
+    [['up', -1, 'Move up'], ['down', 1, 'Move down']].forEach(function(m) {
+        var b = document.createElement('button');
+        b.className = 'xl-move ' + m[0];
+        b.title = m[2];
+        b.innerHTML = '<svg><use href="#ico-chevron-right"/></svg>';
+        var j = i + m[1];
+        b.disabled = j < 0 || j >= list.length;
+        b.addEventListener('click', function(e) {
+            e.stopPropagation();
+            var t = list[i]; list[i] = list[j]; list[j] = t;
+            onMove(i, j);
+        });
+        out.push(b);
+    });
+    return out;
+}
+
+function xlRenderSheets() {
+    var box = document.getElementById('xl-sheets');
+    box.innerHTML = '';
+    xlDraft.forEach(function(sh, i) {
+        var row = document.createElement('div');
+        row.className = 'xl-row xl-sheet-row' + (i === xlSel ? ' selected' : '');
+        var label = document.createElement('div');
+        label.className = 'xl-sheet-label';
+        label.innerHTML = '<span class="xl-sheet-name"></span><span class="xl-sheet-kind"></span>';
+        label.firstChild.textContent = sh.name || xlKind(sh.kind).title;
+        label.lastChild.textContent = xlKind(sh.kind).title;
+        row.appendChild(label);
+        row.addEventListener('click', function() { xlSel = i; xlRenderAll(); });
+        xlMoveButtons(xlDraft, i, function(a, b) {
+            if (xlSel === a) xlSel = b; else if (xlSel === b) xlSel = a;
+            xlRenderAll();
+        }).forEach(function(b) { row.appendChild(b); });
+        var del = document.createElement('button');
+        del.className = 'xl-move del';
+        del.title = 'Remove this sheet';
+        del.innerHTML = '<svg><use href="#ico-close"/></svg>';
+        del.disabled = xlDraft.length < 2;   // a workbook keeps one sheet
+        del.addEventListener('click', function(e) {
+            e.stopPropagation();
+            xlDraft.splice(i, 1);
+            if (xlSel >= xlDraft.length) xlSel = xlDraft.length - 1;
+            else if (xlSel > i) xlSel--;
+            xlRenderAll();
+        });
+        row.appendChild(del);
+        box.appendChild(row);
+    });
+}
+
+function xlRenderCols() {
+    var sh = xlDraft[xlSel];
+    var nameEl = document.getElementById('xl-name');
+    if (document.activeElement !== nameEl) nameEl.value = sh.name;
+    document.getElementById('xl-kind-desc').textContent = xlKind(sh.kind).description;
+    var box = document.getElementById('xl-cols');
+    box.innerHTML = '';
+    var rows = sh.rows;
+    rows.forEach(function(r, i) {
+        var row = document.createElement('div');
+        row.className = 'xl-row' + (r.on ? '' : ' off');
+        var lbl = makeJobToggle('xl-chk', r.title, r.on);
+        lbl.querySelector('input').addEventListener('change', function() {
+            r.on = this.checked;
+            if (!rows.some(function(x) { return x.on; })) { r.on = true; this.checked = true; return; } // keep one
+            xlRenderCols();
+        });
+        row.appendChild(lbl);
+        xlMoveButtons(rows, i, function(a, b) {
+            xlRenderCols();
+            var dir = b > a ? 'down' : 'up';
+            var again = document.querySelectorAll('#xl-cols .xl-row')[b];
+            var same = again && again.querySelector('.xl-move.' + dir);
+            if (same && !same.disabled) same.focus();
+        }).forEach(function(b) { row.appendChild(b); });
+        box.appendChild(row);
+    });
+}
+
+function xlRenderAll() {
+    xlRenderSheets();
+    xlRenderCols();
+}
+
+async function openExcelSheets() {
+    if (!xlKinds) {
+        try { xlKinds = await invoke('excel_sheet_kinds'); } catch(e) { alert(e); return; }
+        var sel = document.getElementById('xl-add-kind');
+        sel.innerHTML = '';
+        xlKinds.forEach(function(k) {
+            var o = document.createElement('option');
+            o.value = k.kind;
+            o.textContent = k.title;
+            sel.appendChild(o);
+        });
+    }
+    var saved = (currentSettings && currentSettings.excel_sheets) || [];
+    saved = saved.filter(function(s) { return xlKinds.some(function(k) { return k.kind === s.kind; }); });
+    if (!saved.length) saved = [{ name: 'Journal', kind: 'journal', columns: [] }];
+    xlDraft = saved.map(function(s) { return { name: s.name || '', kind: s.kind, rows: xlRows(s.kind, s.columns) }; });
+    xlSel = 0;
+    xlRenderAll();
+    document.getElementById('excel-overlay').classList.remove('hidden');
+}
+
+function closeExcelSheets() {
+    document.getElementById('excel-overlay').classList.add('hidden');
+}
+
+document.getElementById('pj-columns').addEventListener('click', openExcelSheets);
+document.getElementById('xl-cancel').addEventListener('click', closeExcelSheets);
+document.getElementById('xl-name').addEventListener('input', function() {
+    xlDraft[xlSel].name = this.value;
+    var el = document.querySelectorAll('#xl-sheets .xl-sheet-name')[xlSel];
+    if (el) el.textContent = this.value || xlKind(xlDraft[xlSel].kind).title;
+});
+document.getElementById('xl-add').addEventListener('click', function() {
+    var kind = document.getElementById('xl-add-kind').value;
+    xlDraft.push({ name: xlKind(kind).title, kind: kind, rows: xlRows(kind, []) });
+    xlSel = xlDraft.length - 1;
+    xlRenderAll();
+    var name = document.getElementById('xl-name');
+    name.focus();
+    name.select();
+});
+document.getElementById('xl-reset').addEventListener('click', function() {
+    var sh = xlDraft[xlSel];
+    sh.rows = xlRows(sh.kind, []);
+    xlRenderCols();
+});
+document.getElementById('xl-save').addEventListener('click', async function() {
+    if (!currentSettings) { closeExcelSheets(); return; }
+    var sheets = xlDraft.map(function(sh) {
+        return { name: sh.name.trim() || xlKind(sh.kind).title, kind: sh.kind, columns: xlChosen(sh) };
+    });
+    // The default workbook is stored as [] so it follows future defaults.
+    var isDefault = sheets.length === 1 && sheets[0].kind === 'journal' &&
+                    sheets[0].name === 'Journal' && !sheets[0].columns.length;
+    currentSettings.excel_sheets = isDefault ? [] : sheets;
+    closeExcelSheets();
+    await persistSettings();
+});
+// Escape cancels this window only (the project window stays open behind it).
+document.addEventListener('keydown', function(e) {
+    if (e.key !== 'Escape' || document.getElementById('excel-overlay').classList.contains('hidden')) return;
+    e.stopImmediatePropagation();
+    closeExcelSheets();
+}, true);
 
 // ── Generic confirm / choice modal ─────────────────────────────────────────────
 // showChoice(title, message, buttons) where buttons = [{label, value, kind}],
@@ -3588,6 +4126,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     }).catch(function() {});
     await loadSettings();
     addJob(); // first (empty) job card
+    await initProjects();
     // A few seconds later, so the request never competes with startup.
     if (currentSettings && currentSettings.check_updates !== false) {
         setTimeout(function() { checkForUpdate(false); }, 3000);

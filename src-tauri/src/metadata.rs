@@ -126,6 +126,10 @@ pub struct FileMeta {
     /// Total channel count and how tracks hold them.
     /// Example: `"2 ch (stereo)"`, `"4 ch (4 × mono)"`.
     pub audio_channels: String,
+
+    /// Reel (camera roll) name, when the camera records one. Example:
+    /// `"DW0001_1I7H"` (ARRI). Used by the project journal, not a report column.
+    pub reel:         String,
 }
 
 // ── File type classification ──────────────────────────────────────────────────
@@ -627,6 +631,8 @@ fn apply_mediainfo_json(json: &serde_json::Value, meta: &mut FileMeta) {
             ("Other", "ARRI Camera Metadata") => {
                 let model = s(extra, "CameraModel");
                 if !model.is_empty() { meta.camera = model; }
+                let reel = s(extra, "ReelName");
+                if !reel.is_empty() { meta.reel = reel; }
                 // Colour space the camera's own LUT expects as input = the
                 // encoding of the recorded image (confirmed on ALEXA 35 ProRes,
                 // where it matches the MXF descriptor labels).

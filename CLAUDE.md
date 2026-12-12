@@ -66,6 +66,7 @@ src-tauri/src/          ← Rust backend
   html_report.rs        ← Self-contained HTML report (inlined CSS + base64 thumbnails)
   sidecar.rs            ← Resolves bundled bartleby-ffmpeg / bartleby-mediainfo, PATH fallback
   settings.rs           ← Settings struct: JSON persistence via serde
+  project.rs            ← Projects (one per film): project-scoped settings, journal.jsonl, Excel export
   update_check.rs       ← Asks GitHub for a newer release (banner only, no download)
 
 src-tauri/binaries/     ← Sidecar binaries (git-ignored, see download_sidecars.sh)
@@ -142,6 +143,16 @@ The log file `bartleby.log` lives next to it.
 `#[serde(default)]` on the struct ensures forward compatibility: fields absent from older settings files are filled from `Default` without error.
 
 The settings window closes only with Save or Cancel (one footer for every tab; a click on the backdrop does nothing, same for the job popups). Its tabs are drafts: nothing is written before Save, Cancel restores the appearance previewed live. Ctrl+Z / Ctrl+Shift+Z work in Report tweaks and Variables (`makeHistory` in `main.js`, snapshots of the whole tab). Release builds are single-instance (`tauri-plugin-single-instance`, first plugin registered), because each instance rewrites the whole `settings.json`; debug builds are not.
+
+### Projects (`project.rs`)
+
+A project is a film, stored in `{config dir}/projects/{id}/`: `project.json` (name, dates, `fields` = its value of every project-scoped setting) and `journal.jsonl` (one `JobRecord` per job, append-only, flushed per line; a torn last line is skipped and the next record starts on a new line). Project-scoped keys: `is_project_key` — report header, report look and defaults, `col_*`, hash / report toggles, `%day`, variables, presets, name templates, folder lists. Appearance, update check, `last_project` and `project_prompt` stay global.
+
+While a project is open (`AppState.project`), `AppState.settings` holds the project's values; `save_settings` writes them to `project.json` and writes `settings.json` with the global values (`OpenProject.global_fields`). `close_project` restores the global values. Commands: `list_projects`, `create_project`, `open_project`, `close_project`, `get_project_state`, `export_project_journal` (all refuse during a copy / verification, `ensure_idle`).
+
+Journal: `start_copy` starts a `JobRecord` (day = `%day`, job name, `%camera`, destinations…) and passes `collect_meta` so the engine reads metadata even without reports; the engine sends `Msg::Stats(JobStats)` (files, bytes, clips, footage, cameras, errors) just before `Done`, and the forwarding thread appends the record (`write_journal`) then emits `journal-updated`. A job cancelled before the end of the copy is not written. The shooting day is a project state, not the calendar date: at opening, `suggested_day` offers the next day only when the current one has copies from an earlier date (night shoots keep their day). Excel (`rust_xlsxwriter`): the workbook is the project-scoped list `excel_sheets` (Excel sheets window; `[]` = one "Journal" sheet). Each `ExcelSheet` (settings.rs) has a name, a kind and column ids in order (`[]` = the kind's defaults): `journal` (copies grouped by day — title row, collapsible outline group, subtotal — and the film's total), `copies` (flat list with filters), `days` (one row per day + total). Columns come from `COPY_COLS` / `DAY_COLS`, sent to JS by `excel_sheet_kinds`; a new column = one `col(…)` entry + one arm in `copy_cell` / `copy_total` or `day_cell` / `day_total`. Sample workbook: `BARTLEBY_XLSX_OUT=/tmp/x.xlsx cargo test excel_sample -- --ignored`. Real-media check: `BARTLEBY_JOURNAL_SRC=… BARTLEBY_JOURNAL_DST=… cargo test journal_fixture -- --ignored --nocapture`.
+
+UI: `#project-btn` in the title bar (name · day), `#project-overlay` (list view / current project view), `#day-overlay` (shooting day question); at launch the list is shown when `project_prompt`, else `last_project` is reopened.
 
 ### Report columns
 

@@ -145,6 +145,7 @@ mod settings;      // User preferences: JSON persistence, defaults, typed fields
 mod sidecar;       // Resolves bundled sidecar binaries (mediainfo, ffmpeg) with PATH fallback
 mod verify_engine; // Checksum / MHL verification + post-verify MHL generation
 mod update_check;  // Asks GitHub whether a newer release is published (notification only)
+mod project;       // Projects (one per film): own settings + journal of every copy, Excel export
 
 // Bring `Settings` into scope from the `settings` module.
 // We use it often enough that the full path `settings::Settings` would be noisy.
@@ -247,6 +248,20 @@ struct AppState {
     /// in `prompt_reply` is always non-blocking in practice (the engine consumes the
     /// reply immediately), but the bounded buffer avoids any dynamic allocation.
     reply_tx: Mutex<Option<mpsc::SyncSender<copy_engine::Reply>>>,
+
+    /// The open project, if any (see project.rs). Lock order: `settings`
+    /// first, then `project`.
+    project: Mutex<Option<OpenProject>>,
+}
+
+/// A project while it is open. `settings` then holds the project's values of
+/// the project-scoped keys; `global_fields` keeps the global values, written
+/// back to settings.json and restored when the project closes.
+struct OpenProject {
+    id:   String,
+    name: String,
+    dir:  PathBuf,
+    global_fields: serde_json::Map<String, serde_json::Value>,
 }
 
 // ── Application entry point ───────────────────────────────────────────────────
@@ -345,6 +360,7 @@ fn main() {
             reply_tx: Mutex::new(None),
             copy_running: Arc::new(AtomicBool::new(false)),
             verify_running: Arc::new(AtomicBool::new(false)),
+            project: Mutex::new(None),
         })
 
         // Register all Tauri commands callable from JavaScript.
@@ -385,6 +401,13 @@ fn main() {
             cancel_verification,
             save_verify_html,
             generate_post_verify_mhl,
+            list_projects,
+            create_project,
+            open_project,
+            close_project,
+            get_project_state,
+            export_project_journal,
+            excel_sheet_kinds,
         ])
 
         // ── Application setup — runs once during initialisation ───────────────
@@ -530,13 +553,148 @@ fn get_settings(state: State<AppState>) -> Settings {
 /// signals success with no meaningful value. JavaScript receives a resolved Promise.
 #[tauri::command]
 fn save_settings(state: State<AppState>, new_settings: Settings) -> Result<(), String> {
-    // Lock the mutex → get exclusive mutable access to the Settings
     let mut s = state.settings.lock().unwrap();
-    // Replace the entire Settings value in one move (no field-by-field copy)
     *s = new_settings;
-    // Write the new settings to ~/.config/bartleby/settings.json; a failure
-    // (read-only or full disk…) is reported to JavaScript instead of ignored.
-    s.save()
+    let open = state.project.lock().unwrap();
+    match &*open {
+        None => s.save(),
+        // With a project open, its keys go to project.json and settings.json
+        // keeps the global values.
+        Some(p) => {
+            let mut pr = project::load(&p.id)?;
+            pr.fields = project::extract_fields(&s);
+            project::save(&p.id, &pr)?;
+            project::overlay(&s, &p.global_fields).save()
+        }
+    }
+}
+
+// ── Projects ──────────────────────────────────────────────────────────────────
+
+/// What the main window shows of the open project.
+#[derive(Serialize)]
+struct ProjectState {
+    id:   String,
+    name: String,
+    dir:  String,
+    jobs: usize,
+    days: Vec<project::DaySummary>,
+    /// `%day` now, and the day to offer at opening (see `suggested_day`).
+    current_day:   String,
+    suggested_day: String,
+    /// The effective settings (project values applied).
+    settings: Settings,
+}
+
+fn project_state(s: &Settings, p: &OpenProject) -> ProjectState {
+    let records = project::read_journal(&p.dir);
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    ProjectState {
+        id: p.id.clone(),
+        name: p.name.clone(),
+        dir: p.dir.display().to_string(),
+        jobs: records.len(),
+        days: project::day_summaries(&records),
+        current_day: s.folder_shoot_day.clone(),
+        suggested_day: project::suggested_day(&s.folder_shoot_day, &records, &today),
+        settings: s.clone(),
+    }
+}
+
+/// The global settings: `s` without the open project's values.
+fn global_settings(s: &Settings, open: &Option<OpenProject>) -> Settings {
+    match open {
+        Some(p) => project::overlay(s, &p.global_fields),
+        None => s.clone(),
+    }
+}
+
+#[tauri::command]
+fn list_projects() -> Vec<project::ProjectSummary> {
+    project::list()
+}
+
+fn open_project_inner(state: &AppState, id: &str) -> Result<ProjectState, String> {
+    ensure_idle(state)?;
+    let mut pr = project::load(id)?;
+    pr.last_opened = project::now_local();
+    project::save(id, &pr)?;
+    let mut s = state.settings.lock().unwrap();
+    let mut open = state.project.lock().unwrap();
+    let mut global = global_settings(&s, &open);
+    global.last_project = id.to_string();
+    global.save()?;
+    let mut eff = project::overlay(&global, &pr.fields);
+    eff.last_project = id.to_string();
+    let p = OpenProject {
+        id: id.to_string(),
+        name: pr.name.clone(),
+        dir: project::project_dir(id)?,
+        global_fields: project::extract_fields(&global),
+    };
+    log::info!("Project opened: {}", pr.name);
+    let st = project_state(&eff, &p);
+    *s = eff;
+    *open = Some(p);
+    Ok(st)
+}
+
+#[tauri::command]
+fn open_project(state: State<AppState>, id: String) -> Result<ProjectState, String> {
+    open_project_inner(&state, &id)
+}
+
+/// Creates a project from the global settings and opens it.
+#[tauri::command]
+fn create_project(state: State<AppState>, name: String) -> Result<ProjectState, String> {
+    ensure_idle(&state)?;
+    let global = {
+        let s = state.settings.lock().unwrap();
+        let open = state.project.lock().unwrap();
+        global_settings(&s, &open)
+    };
+    let id = project::create(&name, &global)?;
+    open_project_inner(&state, &id)
+}
+
+/// Back to the global settings, which are returned.
+#[tauri::command]
+fn close_project(state: State<AppState>) -> Result<Settings, String> {
+    ensure_idle(&state)?;
+    let mut s = state.settings.lock().unwrap();
+    let mut open = state.project.lock().unwrap();
+    let mut global = global_settings(&s, &open);
+    global.last_project = String::new();
+    global.save()?;
+    *s = global.clone();
+    *open = None;
+    Ok(global)
+}
+
+#[tauri::command]
+fn get_project_state(state: State<AppState>) -> Option<ProjectState> {
+    let s = state.settings.lock().unwrap();
+    let open = state.project.lock().unwrap();
+    open.as_ref().map(|p| project_state(&s, p))
+}
+
+/// Writes the open project's journal as an Excel workbook at `path`.
+#[tauri::command]
+fn export_project_journal(state: State<AppState>, path: String) -> Result<(), String> {
+    let (dir, name, sheets) = {
+        let s = state.settings.lock().unwrap();
+        let open = state.project.lock().unwrap();
+        let p = open.as_ref().ok_or("No project is open.")?;
+        (p.dir.clone(), p.name.clone(), s.excel_sheets.clone())
+    };
+    let records = project::read_journal(&dir);
+    project::export_xlsx(std::path::Path::new(&path), &name, &records, &sheets)
+}
+
+/// The kinds of sheet and their columns, for the Excel window.
+#[tauri::command]
+fn excel_sheet_kinds() -> Vec<project::SheetKind> {
+    project::sheet_kinds()
 }
 
 // ── Event payload structs ──────────────────────────────────────────────────────
@@ -695,6 +853,14 @@ struct StartCopyArgs {
     /// of the settings. Absent: the defaults.
     #[serde(default)]
     report_columns: Option<std::collections::HashMap<String, bool>>,
+
+    /// Project journal: the job's name and camera (`%camera` job variable),
+    /// both optional — the source folder name and the camera models found in
+    /// the metadata are used otherwise.
+    #[serde(default)]
+    journal_label: String,
+    #[serde(default)]
+    journal_camera: String,
 }
 
 /// Launches the file transfer pipeline in two background threads and returns immediately.
@@ -802,6 +968,32 @@ fn start_copy(
     // ── Create communication channels ─────────────────────────────────────────
     // Channel 1: copy engine → forwarding thread (unbounded, async).
     // The copy engine can send as many messages as it wants without blocking.
+    // ── Project journal ───────────────────────────────────────────────────────
+    // With a project open, the job is written to its journal when it ends:
+    // the record is started here and completed by the forwarding thread.
+    let mut journal: Option<(PathBuf, project::JobRecord)> = state.project.lock().unwrap().as_ref().map(|p| {
+        let src_name = src_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let destinations = dst_paths.iter()
+            .map(|d| if args.copy_as_subfolder { d.join(&src_name) } else { d.clone() })
+            .map(|d| d.display().to_string())
+            .collect();
+        let label = if args.journal_label.trim().is_empty() { src_name.clone() }
+                    else { args.journal_label.trim().to_string() };
+        (p.dir.clone(), project::JobRecord {
+            day: settings_snapshot.folder_shoot_day.clone(),
+            started_at: project::now_local(),
+            label,
+            source: args.src.clone(),
+            destinations,
+            camera: args.journal_camera.trim().to_string(),
+            hash_algo: args.hash_algo.clone(),
+            location: args.location.clone(),
+            note: args.comment.clone(),
+            ..Default::default()
+        })
+    });
+    let collect_meta = journal.is_some();
+
     let (tx, rx) = mpsc::channel::<copy_engine::Msg>();
     //  ──  ──
     //  │   └─ Receiver<Msg> — given to the forwarding thread
@@ -868,6 +1060,7 @@ fn start_copy(
             report_name_override,
             report_subfolder,
             settings_snapshot,
+            collect_meta,
             tx,
             reply_rx,
             pc,
@@ -893,6 +1086,8 @@ fn start_copy(
     let win = window.clone();
 
     thread::spawn(move || {
+        // Figures of the job for the project journal (Msg::Stats, before Done).
+        let mut stats: Option<copy_engine::JobStats> = None;
         // `loop` is an infinite loop in Rust (equivalent to `while true` in C/JS).
         // We exit via `break` when `Done` or `Err(_)` is received.
         loop {
@@ -925,7 +1120,14 @@ fn start_copy(
                 // Emitted once at the very end of `copy_engine::run`.
                 // `ok = false` if any file failed to copy or verify.
                 // After emitting, we `break` out of the loop — this thread's job is done.
+                Ok(copy_engine::Msg::Stats(st)) => {
+                    stats = Some(st);
+                }
+
                 Ok(copy_engine::Msg::Done(ok, summary)) => {
+                    if let Some((dir, rec)) = journal.take() {
+                        write_journal(&win, &dir, rec, ok, &summary, stats.take());
+                    }
                     let _ = win.emit("copy-done", DonePayload { ok, summary });
                     break; // ← exits the loop; the thread function returns; thread ends
                 }
@@ -969,6 +1171,9 @@ fn start_copy(
                     let _ = win.emit("copy-log", LogPayload {
                         line: "\n✖  Operation ended unexpectedly.\n".into(),
                     });
+                    if let Some((dir, rec)) = journal.take() {
+                        write_journal(&win, &dir, rec, false, "Operation ended unexpectedly.", stats.take());
+                    }
                     let _ = win.emit("copy-done", DonePayload {
                         ok:      false,
                         summary: "Operation ended unexpectedly.".into(),
@@ -996,6 +1201,37 @@ fn start_copy(
 ///
 /// ### Flow
 /// ```text
+/// Completes a job's journal record and appends it. A job cancelled before
+/// the end of the copy (at a prompt, or midway) is not written: its figures
+/// are unknown and it is normally run again.
+fn write_journal(win: &WebviewWindow, dir: &std::path::Path, mut rec: project::JobRecord,
+                 ok: bool, summary: &str, stats: Option<copy_engine::JobStats>) {
+    let cancelled = summary.contains("Cancelled.");
+    if cancelled && stats.is_none() { return; }
+    rec.finished_at = project::now_local();
+    rec.summary = summary.trim_start_matches(|c: char| !c.is_alphanumeric()).to_string();
+    rec.status = if ok { "ok" } else if cancelled { "cancelled" }
+                 else if stats.is_some() { "errors" } else { "failed" }.to_string();
+    if let Some(st) = stats {
+        rec.files = st.files;
+        rec.bytes = st.bytes;
+        rec.clips = st.clips;
+        rec.footage_secs = st.footage_secs;
+        rec.errors = st.errors;
+        if rec.camera.is_empty() { rec.camera = st.cameras.join(", "); }
+        rec.reel = st.reels.join(", ");
+    }
+    match project::append_record(dir, &rec) {
+        Ok(()) => { let _ = win.emit("journal-updated", ()); }
+        Err(e) => {
+            log::error!("journal: {}", e);
+            let _ = win.emit("copy-log", LogPayload {
+                line: format!("△  Project journal not updated: {}\n", e),
+            });
+        }
+    }
+}
+
 /// copy engine: sends Msg::NonEmptyDest(…) → blocks on reply_rx.recv()
 /// forwarding:  receives Msg, emits "copy-prompt" event to JS
 /// JavaScript:  shows dialog, user clicks "Continue"

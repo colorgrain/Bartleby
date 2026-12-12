@@ -983,6 +983,7 @@ mod tests {
             transfer: "Canon Log 2".into(), camera: "Sony (Atomos Shogun7)".into(), iso: "12800".into(),
             white_balance: "5600K".into(), audio_codec: "PCM float".into(), audio_bit_depth: "32 bit".into(),
             sample_rate: "44.1 kHz".into(), audio_channels: "4 ch (4 × mono)".into(),
+            reel: "A001_R1AB".into(),
         }
     }
     fn table(entries: &[(FileMeta, String, String, Option<bool>)]) -> Table<'static> {
