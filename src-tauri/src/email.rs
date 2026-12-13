@@ -18,7 +18,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use lettre::message::{header::ContentType, Attachment, Mailbox, MultiPart, SinglePart};
+use lettre::message::{header::{ContentTransferEncoding, ContentType}, Attachment, Body, Mailbox, MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{Address, Message, SmtpTransport, Transport};
 use serde::{Deserialize, Serialize};
@@ -229,7 +229,13 @@ fn build(s: &Settings, subject: &str, body: String, files: &[PathBuf]) -> Result
     let (to, bad) = parse_recipients(&s.email_to);
     if !bad.is_empty() { return Err(format!("Invalid recipient(s): {}", bad.join(", "))); }
     if to.is_empty() { return Err("No recipient.".into()); }
-    let mut b = Message::builder().from(sender(s)?).subject(subject);
+    let from = sender(s)?;
+    // A Message-ID on the sender's domain: many filters drop a message without
+    // one (lettre adds none by itself), more readily when it has attachments.
+    let id = format!("<{}.{}@{}>", chrono::Utc::now().format("%Y%m%d%H%M%S%f"), std::process::id(),
+                     from.email.domain());
+    let mut b = Message::builder().from(from).subject(subject).message_id(Some(id))
+        .user_agent(format!("Bartleby {}", env!("CARGO_PKG_VERSION")));
     for m in to { b = b.to(m); }
     let text = SinglePart::plain(body);
     let msg = if files.is_empty() {
@@ -239,7 +245,11 @@ fn build(s: &Settings, subject: &str, body: String, files: &[PathBuf]) -> Result
         for f in files {
             let bytes = std::fs::read(f).map_err(|e| format!("{}: {}", f.display(), e))?;
             let name = f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            mp = mp.singlepart(Attachment::new(name).body(bytes, mime_of(f)));
+            // Base64 for every file: quoted-printable turned each line break
+            // of a checksum or CSV file into "=0A".
+            let body = Body::new_with_encoding(bytes, ContentTransferEncoding::Base64)
+                .map_err(|_| format!("{}: cannot encode", f.display()))?;
+            mp = mp.singlepart(Attachment::new(name).body(body, mime_of(f)));
         }
         b.multipart(mp)
     };
@@ -529,3 +539,4 @@ mod tests {
     }
 
 }
+
