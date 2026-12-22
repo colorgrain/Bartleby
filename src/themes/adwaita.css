@@ -14,6 +14,9 @@
 
 :root {
   --bg:              #f6f6f6;   /* window background */
+  --layer-0:         #ebebeb;
+  --layer-1:         #f6f6f6;
+  --layer-2:         #ffffff;
   --surface:         #ffffff;   /* modals, popovers */
   --card-bg:         #ffffff;   /* side panels, log panel, cards */
   --card-border:     #dadada;
@@ -43,6 +46,9 @@
 
 body.theme-dark {
   --bg:              #242424;
+  --layer-0:         #1e1e1e;
+  --layer-1:         #262626;
+  --layer-2:         #303030;
   --surface:         #303030;
   --card-bg:         #2e2e2e;
   --card-border:     #1b1b1b;
@@ -69,6 +75,9 @@ body.theme-dark {
 @media (prefers-color-scheme: dark) {
   body.theme-default {
     --bg:              #242424;
+    --layer-0:         #1e1e1e;
+    --layer-1:         #262626;
+    --layer-2:         #303030;
     --surface:         #303030;
     --card-bg:         #2e2e2e;
     --card-border:     #1b1b1b;

@@ -14,6 +14,11 @@
 
 :root {
   --bg:              #eff0f1;   /* Window background */
+  /* Layers, deepest to surface (lighter towards the surface):
+     0 = title bar, side panels, log · 1 = central frame · 2 = job cards */
+  --layer-0:         #dee0e2;
+  --layer-1:         #eff0f1;
+  --layer-2:         #fcfcfc;
   --surface:         #fcfcfc;   /* modals, popovers */
   --card-bg:         #fcfcfc;   /* View background: side panels, log, cards */
   --card-border:     #c4c6c8;
@@ -43,8 +48,11 @@
 
 body.theme-dark {
   --bg:              #202326;
+  --layer-0:         #1b1e20;
+  --layer-1:         #232629;
+  --layer-2:         #2c3034;
   --surface:         #292c30;
-  --card-bg:         #292c30;
+  --card-bg:         #2c3034;
   --card-border:     #3c4045;
   --text:            #fcfcfc;
   --text-dim:        #a1a9b1;
@@ -69,8 +77,11 @@ body.theme-dark {
 @media (prefers-color-scheme: dark) {
   body.theme-default {
     --bg:              #202326;
+    --layer-0:         #1b1e20;
+    --layer-1:         #232629;
+    --layer-2:         #2c3034;
     --surface:         #292c30;
-    --card-bg:         #292c30;
+    --card-bg:         #2c3034;
     --card-border:     #3c4045;
     --text:            #fcfcfc;
     --text-dim:        #a1a9b1;

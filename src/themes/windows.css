@@ -78,6 +78,9 @@
 
   /* ── Backgrounds ── */
   --bg:          #f3f3f3;
+  --layer-0:         #e8e8e8;
+  --layer-1:         #f3f3f3;
+  --layer-2:         #fcfcfc;
   /* WinUI3 SolidBackgroundFillColorBase (light) — Mica light approximation.
      A warm neutral grey, distinct from macOS's cooler grey (#f2f2f7). */
 
@@ -163,6 +166,12 @@
 body.theme-dark {
 
   --bg:          #202020;
+
+  --layer-0:         #1a1a1a;
+
+  --layer-1:         #202020;
+
+  --layer-2:         #2b2b2b;
   /* WinUI3 SolidBackgroundFillColorBase (dark) — Mica dark approximation.
      A near-black with a very slight warm tint. */
 
@@ -217,6 +226,9 @@ body.theme-dark {
 @media (prefers-color-scheme: dark) {
   body.theme-default {
     --bg:              #202020;
+    --layer-0:         #1a1a1a;
+    --layer-1:         #202020;
+    --layer-2:         #2b2b2b;
     --surface:         #2c2c2c;
     --card-bg:         rgba(44, 44, 44, 0.90);
     --card-border:     rgba(255, 255, 255, 0.0837);

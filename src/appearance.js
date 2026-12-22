@@ -35,7 +35,7 @@ var BartlebyAppearance = (function() {
         '--accent', '--accent-fg', '--accent-hover', '--accent-text',
         '--titlebar-bg', '--titlebar-txt', '--titlebar-border', '--titlebar-shadow',
         '--input-bg', '--input-border', '--input-focus',
-        '--separator', '--scrollbar', '--shadow'];
+        '--separator', '--scrollbar', '--shadow', '--layer-0', '--layer-1', '--layer-2'];
 
     function tauriWindow() {
         return window.__TAURI__.window.getCurrentWindow();
@@ -137,7 +137,11 @@ var BartlebyAppearance = (function() {
                 '--input-focus':     toHex(ac),
                 '--separator':       rgba(tx, dark ? 0.10 : 0.12),
                 '--scrollbar':       rgba(tx, dark ? 0.18 : 0.20),
-                '--shadow':          dark ? 'rgba(0, 0, 0, 0.40)' : 'rgba(0, 0, 0, 0.08)'
+                '--shadow':          dark ? 'rgba(0, 0, 0, 0.40)' : 'rgba(0, 0, 0, 0.08)',
+                // Layers (window styles that stack them): background → frame → cards.
+                '--layer-0':         toHex(bg),
+                '--layer-1':         toHex(mix(bg, fg, 0.5)),
+                '--layer-2':         toHex(fg)
             }
         };
     }

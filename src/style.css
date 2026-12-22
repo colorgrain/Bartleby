@@ -1337,6 +1337,65 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .ctx-item:disabled  { opacity: 0.4; }
 .ctx-item:disabled:hover { background: transparent; color: var(--text); }
 
+/* ── Drop-down lists (dropdown.js) ────────────────────────────────────────
+   The closed <select> drops GTK's look (which ignores the theme): no native
+   appearance, an arrow drawn in the theme's dim text colour. Its open list is
+   .dd-menu, styled like the context menus. */
+:root            { --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23656f79' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+body.theme-dark  { --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23b4bcc4' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+select:not([multiple]):not([size]) {
+  -webkit-appearance:  none;
+  appearance:          none;
+  color:               var(--text);
+  background-image:    var(--select-arrow);
+  background-repeat:   no-repeat;
+  background-position: right 9px center;
+  background-size:     10px 6px;
+  padding-right:       28px;
+  cursor:              pointer;
+}
+select:disabled { opacity: 0.5; cursor: default; }
+
+.dd-menu {
+  position:       fixed;
+  z-index:        10000;
+  max-width:      min(520px, calc(100vw - 16px));
+  overflow-y:     auto;
+  background:     var(--surface);
+  color:          var(--text);
+  border:         1px solid var(--card-border);
+  border-radius:  var(--frame-radius);
+  box-shadow:     0 6px 22px var(--shadow);
+  padding:        4px;
+  display:        flex;
+  flex-direction: column;
+  gap:            1px;
+  user-select:    none;
+}
+.dd-menu::-webkit-scrollbar       { width: 6px; }
+.dd-menu::-webkit-scrollbar-thumb { background: var(--scrollbar); border-radius: 3px; }
+.dd-item {
+  padding:       6px 10px;
+  border-radius: var(--radius-sm);
+  white-space:   nowrap;
+  overflow:      hidden;
+  text-overflow: ellipsis;
+  cursor:        default;
+  flex-shrink:   0;
+}
+.dd-item.dd-selected { font-weight: 600; }
+.dd-item.dd-active   { background: var(--accent); color: var(--accent-fg); }
+.dd-item.dd-disabled { opacity: 0.4; }
+.dd-group {
+  padding:        8px 10px 3px;
+  font-size:      0.85em;
+  font-weight:    700;
+  color:          var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  flex-shrink:    0;
+}
+
 /* ── Explorer toolbar (refresh mounted volumes) ──────────────────────────── */
 #explorer-toolbar {
   display:         flex;
@@ -1934,29 +1993,66 @@ body[data-os="breeze"]  .win-btn { width: 28px; height: 28px; }
 body[data-os="breeze"]  .win-btn svg { width: 12px; height: 12px; stroke-width: 1.5; }
 body[data-os="macos"]   .win-btn { width: 13px; height: 13px; }
 
-/* ══ Side panels as cards ════════════════════════════════════════════
-   Explorer / Preview (left) and log (right) float on the window background
-   like the job cards: rounded corners, a border and a soft shadow, with a
-   margin around them. The resizers become the gaps between the cards (their
-   line only shows on hover). A collapsed panel (width 0, set by JS) draws
-   nothing.
-   ─────────────────────────────────────────────────────────────────────────── */
-#main-panels { padding: 10px; }
-#left-panel  { padding: 6px 10px; }
-
-#side-panel,
-#right-panel {
-  border-radius: var(--radius);
-  box-shadow:    0 0 0 1px var(--card-border), 0 2px 8px var(--shadow);
-  margin:        1px;   /* room for the 1 px ring drawn by box-shadow */
-}
-#side-panel[style*="width: 0px"],
-#right-panel[style*="width: 0px"] { box-shadow: none; margin: 0; }
-
+/* Resizers: gaps between the panels, their line only shows on hover. */
 #left-resizer::after,
 #right-resizer::after { background: transparent; border-radius: 1px; }
 #left-resizer::after  { left: 2px; }
 #right-resizer::after { right: 2px; }
+
+/* ══ Layers ══════════════════════════════════════════════════════════
+   Deepest to surface, largest to smallest, lighter towards the surface:
+     0  the window background: title bar, explorer / preview, log
+     1  one frame around the central block (jobs + Copy row)
+     2  the job cards, on the frame
+   A level stands out from the one below by its tint and a small shadow, no
+   border. Tokens --layer-0/1/2 in each themes/*.css (derivePalette for
+   custom themes).
+   ─────────────────────────────────────────────────────────────────────────── */
+#app-shell { background: var(--layer-0, var(--bg)); }
+#titlebar  { background: var(--layer-0, var(--bg)); border-bottom: none; box-shadow: none; }
+
+#main-panels { padding: 0 8px 8px; }
+
+#side-panel,
+#right-panel {
+  background:    transparent;
+  box-shadow:    none;
+  border-radius: 0;
+  margin:        0;
+}
+#explorer-toolbar { background: transparent; }
+
+#left-panel {
+  background:    var(--layer-1, var(--bg));
+  border-radius: calc(var(--radius) + 3px);
+  box-shadow:    0 0 0 1px rgba(0, 0, 0, 0.04), 0 1px 4px var(--shadow);
+  margin:        1px;
+  padding:       12px;
+}
+
+#left-panel .card {
+  background:    var(--layer-2, var(--card-bg));
+  border-color:  transparent;
+  box-shadow:    0 0 0 1px rgba(0, 0, 0, 0.04), 0 1px 3px var(--shadow);
+}
+
+/* Fields and drop-downs take the colour of the layer they sit on (job card,
+   frame, dialog): no fill of their own, the border draws them. (A select's
+   open list is drawn by dropdown.js.) */
+body input[type="text"],
+body input[type="email"],
+body input[type="tel"],
+body input[type="number"],
+body input[type="password"],
+body textarea,
+body select,
+body .modal-input,
+body .job-hash-select,
+body .job-template-input,
+body .tree-rename-input,
+body .job-label.job-name-input:focus {
+  background-color: transparent;
+}
 
 /* ── Settings → Email ─────────────────────────────────────────────────────── */
 .em-attach { display: flex; align-items: center; gap: 10px; }
