@@ -27,6 +27,9 @@ Built with [Tauri v2](https://tauri.app/) (Rust backend + plain HTML/CSS/JS fron
 - **Metadata reports**: CSV, self-contained HTML, PDF with thumbnails — all optional, configurable per job; full hashes, Unicode file names, camera gamut / log read from MXF, Sony XML and RED R3D metadata, sound of video files (codec, bit depth, sample rate, channels)
 - **Report layouts**: File / Picture / Sound column groups, chosen per job or as defaults; landscape (a column per value) or portrait (a column per group, a line per value); light theme for printing or dark theme for screens, picked from miniature previews
 - **Safety guards**: a destination equal to (or inside) the source is refused, existing files are never silently overwritten, skipped items are listed, partial files are removed after an error
+- **Projects**: one per film, with its own report header, presets and shooting day, a journal of every copy, and an Excel export (copies by day, list, daily totals)
+- **Email at the end of a job** or of the whole queue: summary with checksum file and reports attached, over your own SMTP server; kept in an outbox while offline
+- **DaVinci Resolve Studio**: send a job's camera files to a bin and a timeline when its copy ends, with ProRes or DNxHR + ALE editing proxies queued for rendering
 - **Multi-job queue**: run several independent copy jobs in sequence, each with its own source, destinations, and options — with a per-job status badge (idle / running / done / failed)
 - **Conflict detection**: interactive prompts for non-empty destinations and file conflicts, with size and date comparison
 - **Disk explorer**: browse the machine's mounted volumes, auto-refreshed as media is plugged in or unplugged; open, show in the file manager, rename, create folders, copy paths and move to Trash from the right-click menu or the keyboard (Enter, F2, Del, Ctrl+C, F5)
