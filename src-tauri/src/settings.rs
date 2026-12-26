@@ -427,8 +427,6 @@ pub struct Settings {
     /// Data burn-in preset; empty = none.
     pub resolve_proxy_burn_in: String,
     pub resolve_proxy_ale:    bool,
-    /// Also link the proxies to the clips of the Resolve project.
-    pub resolve_proxy_link:   bool,
 }
 
 // ── Default values ────────────────────────────────────────────────────────────
@@ -529,7 +527,6 @@ impl Default for Settings {
             resolve_proxy_sub:      "%day/%job".into(),
             resolve_proxy_burn_in:  String::new(),
             resolve_proxy_ale:      false,
-            resolve_proxy_link:     false,
             folder_variables:       Vec::new(),
             folder_presets:         Vec::new(),
             checksum_name_template: String::new(),

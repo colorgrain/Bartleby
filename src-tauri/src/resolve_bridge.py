@@ -6,19 +6,24 @@
 # {"cmd": …, "args": {…}} on stdin, one JSON line on stdout:
 # {"ok": true, "data": …} or {"ok": false, "error": …, "code": …}.
 #
-# Commands: status, projects, project_info, send, render_status, finish.
+# Commands: status, projects, project_info, send.
+# The timeline and the proxies use the card's camera files only: one kind of
+# video file (extension + codec, the one with the most bytes), never stills
+# (thumbnails) nor the camera's own proxy folders (SUB, Proxy…). Shots of
+# several resolutions are mixed, as on the card, on a timeline that uses the
+# project's settings, or the job's own (Format / Color) when it chose them.
 # Proxies for editing (Premiere / Final Cut / Resolve, or Avid with an ALE):
-# the clips go on proxy timelines in the card's bin ("A001 proxies"; one per
-# card subfolder × resolution × frame rate, so frames are never letterboxed),
-# rendered as "Individual clips" — each file keeps its source name and source
-# timecode, its reel name is set (the file name) when the camera gave none —
-# into a chosen folder that mirrors the card's subfolders. The conform back to
-# the camera files goes by file name / reel and timecode; linking them as
-# proxies inside this Resolve project is optional. The proxy timelines stay in
-# the project (to render again later); finished render jobs leave the queue.
+# one render job from the job's one timeline, as "Individual clips" — each
+# file keeps its source name and source timecode, its reel name is set (the
+# file name) when the camera gave none — into one chosen folder, at the
+# timeline's framing scaled down. The conform back to the
+# camera files goes by file name / reel and timecode. The render job is only
+# queued: the DIT checks it in Resolve and starts the render there (Deliver
+# page), after changing its settings if need be.
 
 import json
 import os
+import re
 import sys
 
 
@@ -130,9 +135,38 @@ def clip_path(clip):
         return ""
 
 
-def is_video(clip):
+RES_RE = re.compile(r"(\d+)\s*[x\u00d7X]\s*(\d+)")
+
+
+def clip_resolution(clip):
+    """(width, height) from the clip's "Resolution" ("3840x2160"), or None."""
+    m = RES_RE.search(clip.GetClipProperty("Resolution") or "")
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+STILL_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".gif", ".heic", ".webp"}
+
+
+def is_still(clip):
+    """A single picture (a card's thumbnails…): no timeline, no proxy.
+    Image sequences (DPX, EXR, TIFF…) come as one clip with many frames."""
     kind = (clip.GetClipProperty("Type") or "").lower()
-    return "video" in kind or "still" in kind or "image" in kind
+    if "still" in kind or "fixe" in kind:
+        return True
+    try:
+        frames = int(float(clip.GetClipProperty("Frames") or 0))
+    except (TypeError, ValueError):
+        frames = 0
+    return os.path.splitext(clip_path(clip))[1].lower() in STILL_EXTS and frames <= 1
+
+
+def is_video(clip):
+    """A clip with pictures. "Type" follows Resolve's interface language
+    ("Vidéo + Audio"…), so a frame size is the first clue: audio has none."""
+    if clip_resolution(clip):
+        return True
+    kind = (clip.GetClipProperty("Type") or "").lower()
+    return any(k in kind for k in ("video", "vidéo", "vídeo", "still", "image"))
 
 
 def inside(path, folder):
@@ -186,6 +220,26 @@ def render_options(project):
     return out
 
 
+def storage_volumes(resolve):
+    """Resolve's Media Storage locations (Preferences → System → Media
+    Storage). Resolve refuses, without a word, a render job whose output
+    folder is outside them."""
+    try:
+        return [v for v in (resolve.GetMediaStorage().GetMountedVolumeList() or []) if v]
+    except Exception:
+        return []
+
+
+def in_storage(path, volumes):
+    """None when Resolve can render into path, else the reason."""
+    if not volumes:
+        return None   # unknown: let Resolve decide
+    if any(inside(path, v) for v in volumes):
+        return None
+    return ("Resolve renders only into its Media Storage locations: add %s (or a folder above it) "
+            "in Resolve → Preferences → System → Media Storage" % path)
+
+
 def cmd_project_info(resolve, args):
     project = open_project(resolve, args["project"])
     pool = project.GetMediaPool()
@@ -193,6 +247,9 @@ def cmd_project_info(resolve, args):
         burn_ins = list(resolve.GetBurnInPresetList() or [])
     except Exception:
         burn_ins = []
+    # The project's own Data Burn-In palette always counts (render setting
+    # "Same as project"); GetBurnInPresetList only has the user's presets.
+    burn_ins = ["Same as project"] + [b for b in burn_ins if b != "Same as project"]
     return {
         "burn_ins": burn_ins,
         "project": project.GetName(),
@@ -200,6 +257,8 @@ def cmd_project_info(resolve, args):
         "bins": walk_bins(pool.GetRootFolder()),
         "timelines": [t.GetName() for t in timelines(project) if t],
         "formats": render_options(project),
+        "volumes": storage_volumes(resolve),
+        "timeline_settings": timeline_defaults(project),
     }
 
 
@@ -220,8 +279,8 @@ def proxy_size(width, height, size):
 
 def cmd_send(resolve, args):
     """Imports a media folder into a bin, optionally builds or extends a
-    timeline, and optionally starts proxy renders. Returns what it did and
-    the render jobs to follow with render_status / link."""
+    timeline, and optionally queues proxy renders (not started: the DIT
+    starts them in Resolve). Returns what it did."""
     media = args["media"]
     if not os.path.isdir(media):
         raise BridgeError("The media folder does not exist: %s" % media, "not_found")
@@ -236,110 +295,307 @@ def cmd_send(resolve, args):
         imported = 0
     else:
         pool.SetCurrentFolder(target)
-        clips = resolve.GetMediaStorage().AddItemListToMediaPool([media]) or []
+        files = args.get("files")
+        if files is not None:
+            # The card's camera files, listed by Bartleby: no thumbnails, no
+            # camera proxies, no sidecar files. Sequences as patterns.
+            if not files:
+                raise BridgeError("No camera clip in %s." % media, "empty")
+            plain = [f for f in files if isinstance(f, str)]
+            seqs = [f for f in files if isinstance(f, dict)]
+            clips = (list(pool.ImportMedia(plain) or []) if plain else []) + \
+                    (list(pool.ImportMedia(seqs) or []) if seqs else [])
+        else:
+            clips = resolve.GetMediaStorage().AddItemListToMediaPool([media]) or []
         imported = len(clips)
         if not clips:
             raise BridgeError("Resolve imported nothing from %s." % media, "empty")
-    video = [c for c in clips if is_video(c)]
+    # On the timeline: the card's camera files.
+    video = camera_files(clips, media)
     result = {"bin": args.get("bin", ""), "imported": imported, "reused": len(existing),
-              "timeline": "", "jobs": []}
+              "timeline": "", "jobs": [], "warnings": []}
 
-    # Timeline: none, a new one, or appended to an existing one.
+    # Timeline: none, a new one, or appended to an existing one. Proxies are
+    # rendered from it, so they need one: a new one when none was chosen.
+    proxy = args.get("proxy") or {}
     tl_mode = args.get("timeline_mode", "none")
+    if tl_mode == "none" and proxy.get("enabled") and video:
+        tl_mode = "new"
+    tl, items, whole = None, [], False
     if tl_mode == "new":
         name = unique_timeline_name(project, args.get("timeline_name") or "Timeline")
         pool.SetCurrentFolder(target)
-        tl = pool.CreateTimelineFromClips(name, clips)
+        tl = pool.CreateEmptyTimeline(name)
         if not tl:
             raise BridgeError("Could not create the timeline %r." % name)
-        result["timeline"] = tl.GetName()
+        result["warnings"] = ["timeline setting refused: " + r
+                              for r in apply_timeline_settings(tl, args.get("timeline_settings") or {})]
+        project.SetCurrentTimeline(tl)
+        items = pool.AppendToTimeline(video) or []
+        whole = True
     elif tl_mode == "existing":
         tl = next((t for t in timelines(project) if t and t.GetName() == args.get("timeline_name")), None)
         if not tl:
             raise BridgeError("Timeline not found: %s" % args.get("timeline_name"), "not_found")
         project.SetCurrentTimeline(tl)
-        pool.AppendToTimeline(clips)
+        items = pool.AppendToTimeline(video) or []
+    if tl:
         result["timeline"] = tl.GetName()
 
-    proxy = args.get("proxy") or {}
-    if proxy.get("enabled") and video:
-        result["jobs"], result["proxy_timelines"] = start_proxies(resolve, project, pool, target, video, media, proxy)
+    if proxy.get("enabled"):
+        if not video:
+            result["warnings"].append("no video clip found for the proxies")
+        elif not items:
+            result["warnings"].append("the clips could not be placed on the timeline")
+        else:
+            result["jobs"], more = queue_proxies(resolve, project, tl, items, whole, video,
+                                                               media, target, pool, proxy)
+            result["warnings"] += more
     return result
 
 
-def start_proxies(resolve, project, pool, target, clips, media, proxy):
-    root = proxy.get("folder") or "Proxy"
-    root = root if os.path.isabs(root) else os.path.join(media, root)
+CAMERA_PROXY_DIRS = {"sub", "proxy", "proxies", "thmbnl", "thumbnail", "thumbnails"}
+
+
+def camera_files(clips, media):
+    """The card's camera files: the video clips of the kind (extension +
+    codec) with the most bytes — not stills, not the camera's own proxy or
+    thumbnail folders. Sorted by file."""
+    kinds = {}
+    for c in clips:
+        if is_still(c) or not is_video(c):
+            continue
+        path = clip_path(c)
+        rel = os.path.relpath(os.path.dirname(path), media) if path else ""
+        if any(part.lower() in CAMERA_PROXY_DIRS for part in rel.replace("\\", "/").split("/")):
+            continue
+        key = (os.path.splitext(path)[1].lower(), c.GetClipProperty("Video Codec") or "")
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            size = 1
+        total, members = kinds.get(key, (0, []))
+        kinds[key] = (total + size, members + [c])
+    if not kinds:
+        return []
+    best = max(kinds.values(), key=lambda v: (v[0], len(v[1])))[1]
+    return sorted(best, key=lambda c: clip_path(c) or c.GetName())
+
+
+def timeline_size(settings_of):
+    """(width, height) of a timeline or project (its GetSetting)."""
+    try:
+        return int(settings_of("timelineResolutionWidth")), int(settings_of("timelineResolutionHeight"))
+    except (TypeError, ValueError):
+        return 1920, 1080
+
+
+def fps_text(fps):
+    """25.0 → "25", 23.976 → "23.976": what SetSetting accepts."""
+    try:
+        f = float(fps)
+    except (TypeError, ValueError):
+        return ""
+    return str(int(f)) if f == int(f) else ("%.3f" % f).rstrip("0")
+
+
+# ── Timeline settings ─────────────────────────────────────────────────────────
+# A new timeline keeps "Use project settings" unless the job chose its own
+# (Format and Color tabs of the window). Resolve's API cannot list the valid
+# values of a setting: timeline_options tries candidates on a scratch
+# timeline (deleted at once) and keeps those Resolve takes.
+
+FORMAT_KEYS = [
+    "timelineResolutionWidth", "timelineResolutionHeight", "timelinePixelAspectRatio",
+    "timelineFrameRate", "timelineInterlaceProcessing", "timelineInputResMismatchBehavior",
+    "timelineOutputResMatchTimelineRes", "timelineOutputResolutionWidth", "timelineOutputResolutionHeight",
+    "timelineOutputPixelAspectRatio", "timelineOutputResMismatchBehavior",
+]
+# In the order they depend on one another (the mode first).
+COLOR_KEYS = [
+    "colorScienceMode", "isAutoColorManage", "rcmPresetMode", "separateColorSpaceAndGamma",
+    "acesVersion", "colorSpaceTimeline", "colorSpaceTimelineGamma", "timelineWorkingLuminanceMode",
+    "colorSpaceOutput", "colorSpaceOutputGamma", "colorSpaceOutputGamutLimit", "inputDRT", "outputDRT",
+    "useInverseDRT", "useCATransform", "useColorSpaceAwareGradingTools", "colorAcesODT",
+    "colorAcesGamutCompressType", "imageResizingGamma", "graphicsWhiteLevel",
+]
+TIMELINE_KEYS = FORMAT_KEYS + COLOR_KEYS
+
+
+def timeline_defaults(project):
+    """The project's value of every timeline setting the window shows."""
+    out = {}
+    for k in TIMELINE_KEYS:
+        v = project.GetSetting(k)
+        out[k] = "" if v is None else str(v)
+    return out
+
+
+def apply_timeline_settings(tl, settings):
+    """Custom settings for a new timeline: "Use project settings" off, then
+    each value (format, then colour, in dependency order). Returns the
+    settings Resolve refused."""
+    if not settings:
+        return []
+    tl.SetSetting("useCustomSettings", "1")
+    refused = []
+    for k in TIMELINE_KEYS:
+        v = settings.get(k)
+        if v is None or v == "":
+            continue
+        if k == "timelineFrameRate":
+            v = fps_text(str(v).replace(" DF", "")) + (" DF" if " DF" in str(v) else "")
+        if not tl.SetSetting(k, str(v)):
+            refused.append("%s = %s" % (k, v))
+    return refused
+
+
+# Candidates tried by timeline_options (Resolve keeps those it knows).
+CANDIDATES = {
+    "timelinePixelAspectRatio": ["square", "16_9", "4_3", "cinemascope", "16:9 anamorphic", "4:3 standard definition",
+                                 "Cinemascope"],
+    "timelineFrameRate": ["23.976", "24", "25", "29.97", "29.97 DF", "30", "47.952", "48", "50", "59.94",
+                          "59.94 DF", "60", "72", "95.904", "96", "100", "119.88", "120"],
+    "colorScienceMode": ["davinciYRGB", "davinciYRGBColorManagedv2", "acescct", "acescc"],
+    "rcmPresetMode": ["SDR", "HDR", "Custom", "SDR Rec.709", "HDR Rec.2100 HLG", "HDR Rec.2100 ST2084",
+                      "HDR P3-D65 ST2084"],
+    "timelineWorkingLuminanceMode": ["SDR 100", "HDR 500", "HDR 1000", "HDR 2000", "HDR 3000", "HDR 4000",
+                                     "HDR 10000", "Custom"],
+    "inputDRT": ["None", "Clip", "Simple", "Luminance Mapping", "Saturation Preserving", "DaVinci"],
+    "outputDRT": ["None", "Clip", "Simple", "Luminance Mapping", "Saturation Preserving", "DaVinci"],
+    "acesVersion": ["aces_1.1", "aces_1.3", "aces_2.0"],
+    "imageResizingGamma": ["Linear", "Log", "Gamma"],
+    "graphicsWhiteLevel": ["100", "203", "300"],
+}
+# Colour spaces: one list when gamut and gamma go together, two when apart.
+SPACES = [
+    "Rec.709 (Scene)", "Rec.709 Gamma 2.4", "Rec.709 Gamma 2.2", "Rec.709-A", "Rec.2020 Gamma 2.4",
+    "Rec.2100 HLG", "Rec.2100 HLG (Scene)", "Rec.2100 ST2084", "Rec.2100 ST2084 (1000 nits)",
+    "P3-D65", "P3-D65 ST2084", "P3-D65 ST2084 (1000 nits)", "P3-D60", "P3-DCI", "sRGB",
+    "DaVinci WG/Intermediate", "ACEScct", "ACEScc", "ACES (AP0) Linear", "ACES (AP1) Linear",
+    "ARRI LogC3", "ARRI LogC4", "ARRI Wide Gamut 3/LogC3", "ARRI Wide Gamut 4/LogC4",
+    "Blackmagic Design Wide Gamut Gen 5/Film Gen 5", "Canon Cinema Gamut/Canon Log 2",
+    "Canon Cinema Gamut/Canon Log 3", "Panasonic V-Gamut/V-Log", "RED Wide Gamut RGB/Log3G10",
+    "S-Gamut3/S-Log3", "S-Gamut3.Cine/S-Log3", "Linear",
+]
+GAMUTS = [
+    "Rec.709", "Rec.2020", "P3-D65", "P3-D60", "P3-DCI", "sRGB", "DaVinci Wide Gamut", "ACES AP0", "ACES AP1",
+    "ARRI Wide Gamut 3", "ARRI Wide Gamut 4", "Blackmagic Design Wide Gamut Gen 4/5", "Canon Cinema Gamut",
+    "DJI D-Gamut", "Fujifilm F-Log Gamut", "Panasonic V-Gamut", "RED Wide Gamut RGB", "S-Gamut3",
+    "S-Gamut3.Cine", "XYZ",
+]
+GAMMAS = [
+    "Gamma 2.4", "Gamma 2.2", "Gamma 2.6", "Rec.709", "sRGB", "Linear", "Rec.2100 HLG", "Rec.2100 ST2084",
+    "DaVinci Intermediate", "ACEScct", "ACEScc", "ARRI LogC3", "ARRI LogC4", "Blackmagic Design Film Gen 5",
+    "Canon Log", "Canon Log 2", "Canon Log 3", "DJI D-Log", "Fujifilm F-Log", "Fujifilm F-Log2",
+    "Panasonic V-Log", "RED Log3G10", "Sony S-Log3",
+]
+GAMUT_LIMITS = ["None", "Rec.709", "Rec.2020", "P3-D65", "P3-DCI", "P3-D60"]
+ACES_ODTS = ["No Output Transform", "Rec.709", "Rec.709 (D60 sim.)", "Rec.2020", "Rec.2020 ST2084 (1000 nits)",
+             "P3-D65", "P3-D65 ST2084 (1000 nits)", "P3-DCI", "P3-D60", "sRGB"]
+
+
+def _accepts(tl, key, value):
+    if not tl.SetSetting(key, value):
+        return False
+    got = tl.GetSetting(key)
+    if key == "timelineFrameRate":
+        return True
+    return got is None or str(got) == str(value)
+
+
+def _probe(tl, key, values, keep):
+    ok = [v for v in values if _accepts(tl, key, v)]
+    if keep not in (None, "") and str(keep) not in ok:
+        ok.insert(0, str(keep))
+    return ok
+
+
+def cmd_timeline_options(resolve, args):
+    """The values Resolve takes for each setting of the Format and Color tabs,
+    tried on a scratch timeline that is deleted at once."""
+    project = open_project(resolve, args["project"])
+    proj = timeline_defaults(project)
+    pool = project.GetMediaPool()
+    pool.SetCurrentFolder(pool.GetRootFolder())
+    tl = pool.CreateEmptyTimeline(unique_timeline_name(project, "Bartleby settings probe"))
+    if not tl:
+        # Nothing to try them on: the candidates as they are.
+        out = {k: list(v) for k, v in CANDIDATES.items()}
+        out.update(spaces=SPACES, gamuts=GAMUTS, gammas=GAMMAS, gamut_limits=GAMUT_LIMITS, aces_odts=ACES_ODTS,
+                   checked=False)
+        return out
+    try:
+        tl.SetSetting("useCustomSettings", "1")
+        out = {k: _probe(tl, k, v, proj.get(k)) for k, v in CANDIDATES.items()
+               if k not in ("rcmPresetMode", "acesVersion")}
+        # Colour managed, by hand: spaces, together then apart.
+        tl.SetSetting("colorScienceMode", "davinciYRGBColorManagedv2")
+        tl.SetSetting("isAutoColorManage", "0")
+        tl.SetSetting("separateColorSpaceAndGamma", "0")
+        out["spaces"] = _probe(tl, "colorSpaceTimeline", SPACES, proj.get("colorSpaceTimeline"))
+        out["gamut_limits"] = _probe(tl, "colorSpaceOutputGamutLimit", GAMUT_LIMITS, proj.get("colorSpaceOutputGamutLimit"))
+        tl.SetSetting("separateColorSpaceAndGamma", "1")
+        out["gamuts"] = _probe(tl, "colorSpaceTimeline", GAMUTS, None)
+        out["gammas"] = _probe(tl, "colorSpaceTimelineGamma", GAMMAS, None)
+        # Automatic colour management: its presets.
+        tl.SetSetting("isAutoColorManage", "1")
+        out["rcmPresetMode"] = _probe(tl, "rcmPresetMode", CANDIDATES["rcmPresetMode"], proj.get("rcmPresetMode"))
+        # ACES.
+        tl.SetSetting("colorScienceMode", "acescct")
+        out["acesVersion"] = _probe(tl, "acesVersion", CANDIDATES["acesVersion"], proj.get("acesVersion"))
+        out["aces_odts"] = _probe(tl, "colorAcesODT", ACES_ODTS, proj.get("colorAcesODT"))
+        out["checked"] = True
+        return out
+    finally:
+        pool.DeleteTimelines([tl])
+
+
+def queue_proxies(resolve, project, tl, items, whole, clips, media, target, pool, proxy):
+    """One render job: the whole timeline when Bartleby made it, else the
+    range of the clips just added. Returns (jobs, warnings)."""
+    out_dir = proxy.get("folder") or "Proxy"
+    out_dir = out_dir if os.path.isabs(out_dir) else os.path.join(media, out_dir)
+    refused = in_storage(out_dir, storage_volumes(resolve))
+    if refused:
+        return [], [refused]
     ext = proxy["ext"]
     if not project.SetCurrentRenderFormatAndCodec(ext, proxy["codec"]):
         raise BridgeError("Resolve refused the format %s / codec %s." % (ext, proxy["codec"]))
-
-    # One proxy timeline per card subfolder × resolution × frame rate.
-    groups = {}
-    for c in clips:
-        res = (c.GetClipProperty("Resolution") or "").lower().split("x")
-        try:
-            w, h = int(res[0]), int(res[1])
-        except (ValueError, IndexError):
-            continue
-        src = clip_path(c)
-        rel = os.path.relpath(os.path.dirname(src), media) if src else "."
-        rel = "" if rel in (".", "") or rel.startswith("..") else rel
-        groups.setdefault((rel, w, h, c.GetClipProperty("FPS") or ""), []).append(c)
-
-    card = (walk_path(pool, target) or [os.path.basename(media.rstrip("/\\"))])[-1]
+    project.SetCurrentTimeline(tl)
     project.SetCurrentRenderMode(0)   # Individual clips: source names and timecodes
-    jobs, proxy_tls = [], []
-    for (rel, w, h, fps), group in sorted(groups.items()):
-        # The reel is what the conform matches: the file name when the camera gave none.
-        for c in group:
-            if not (c.GetClipProperty("Reel Name") or "").strip():
-                stem = os.path.splitext(os.path.basename(clip_path(c)) or c.GetName())[0]
-                c.SetClipProperty("Reel Name", stem)
-        pool.SetCurrentFolder(target)
-        name = "%s proxies" % card
-        if len(groups) > 1:   # several folders or formats on the card
-            name += " — %s%dx%d %s fps" % (rel.replace(os.sep, "/") + " " if rel else "", w, h, fps)
-        tl = pool.CreateEmptyTimeline(unique_timeline_name(project, name.strip()))
-        if not tl:
-            continue
-        tl.SetSetting("useCustomSettings", "1")
-        tl.SetSetting("timelineResolutionWidth", str(w))
-        tl.SetSetting("timelineResolutionHeight", str(h))
-        if fps:
-            tl.SetSetting("timelineFrameRate", str(fps))
-        project.SetCurrentTimeline(tl)
-        items = pool.AppendToTimeline(group) or []
-        proxy_tls.append(tl.GetName())
-        out_dir = os.path.join(root, rel) if rel else root
-        os.makedirs(out_dir, exist_ok=True)
-        pw, ph = proxy_size(w, h, proxy.get("size", "hd"))
-        project.SetRenderSettings({
-            "SelectAllFrames": True,
-            "TargetDir": out_dir,
-            "ExportVideo": True,
-            "ExportAudio": True,
-            "FormatWidth": pw,
-            "FormatHeight": ph,
-            "DataBurnIn": proxy.get("burn_in") or "None",
-        })
-        job = project.AddRenderJob()
-        if not job:
-            continue
-        if proxy.get("ale"):
-            ale = os.path.join(out_dir, (rel or os.path.basename(media.rstrip("/\\"))).replace(os.sep, "_") + ".ale")
-            tl.Export(ale, resolve.EXPORT_ALE, resolve.EXPORT_NONE)
-        files = []
-        for item in items:
-            mpi = item.GetMediaPoolItem()
-            if mpi and is_video(mpi):
-                stem = os.path.splitext(os.path.basename(clip_path(mpi)) or mpi.GetName())[0]
-                files.append({"clip": mpi.GetUniqueId(), "source": clip_path(mpi),
-                              "proxy": os.path.join(out_dir, stem + "." + ext)})
-        jobs.append({"id": job, "dir": out_dir, "files": files})
-    if jobs:
-        project.StartRendering([j["id"] for j in jobs], False)
-    return jobs, proxy_tls
+
+    # The reel is what the conform matches: the file name when the camera gave none.
+    for c in clips:
+        if not (c.GetClipProperty("Reel Name") or "").strip():
+            stem = os.path.splitext(os.path.basename(clip_path(c)) or c.GetName())[0]
+            c.SetClipProperty("Reel Name", stem)
+    os.makedirs(out_dir, exist_ok=True)
+    # The proxies are the timeline's framing, scaled down.
+    w, h = timeline_size(lambda k: tl.GetSetting(k))
+    pw, ph = proxy_size(w, h, proxy.get("size", "hd"))
+    settings = {"TargetDir": out_dir, "ExportVideo": True, "ExportAudio": True,
+                "FormatWidth": pw, "FormatHeight": ph}
+    if whole:
+        settings["SelectAllFrames"] = True
+    else:
+        settings.update(SelectAllFrames=False, MarkIn=min(i.GetStart() for i in items),
+                        MarkOut=max(i.GetEnd() for i in items) - 1)
+    warnings = []
+    burn = proxy.get("burn_in") or "None"
+    if not project.SetRenderSettings(dict(settings, DataBurnIn=burn)):
+        # Older Resolve without DataBurnIn, or a preset it does not know.
+        if not project.SetRenderSettings(settings):
+            return [], ["Resolve refused the render settings"]
+        if burn != "None":
+            warnings.append("data burn-in %r not applied" % burn)
+    job = project.AddRenderJob()
+    if not job:
+        return [], warnings + ["Resolve refused the render job"]
+    if proxy.get("ale"):
+        card = (walk_path(pool, target) or [os.path.basename(media.rstrip("/\\"))])[-1]
+        tl.Export(os.path.join(out_dir, card + ".ale"), resolve.EXPORT_ALE, resolve.EXPORT_NONE)
+    return [{"id": job, "dir": out_dir, "clips": len(clips), "size": "%dx%d" % (pw, ph)}], warnings
 
 
 def walk_path(pool, folder):
@@ -355,66 +611,12 @@ def walk_path(pool, folder):
     return find(pool.GetRootFolder(), []) or []
 
 
-def cmd_render_status(resolve, args):
-    project = open_project(resolve, args["project"])
-    out, done, failed, pct = [], 0, 0, 0
-    for jid in args.get("jobs", []):
-        st = project.GetRenderJobStatus(jid) or {}
-        status = st.get("JobStatus", "")
-        out.append({"id": jid, "status": status, "percent": st.get("CompletionPercentage", 0)})
-        if status == "Complete":
-            done += 1
-            pct += 100
-        elif status in ("Failed", "Cancelled", "Background Render Cancelled", ""):
-            failed += 1
-            pct += 100
-        else:
-            pct += st.get("CompletionPercentage", 0) or 0
-    total = len(out)
-    return {"jobs": out, "done": done, "failed": failed, "total": total,
-            "percent": int(pct / total) if total else 100,
-            "finished": done + failed == total, "rendering": bool(project.IsRenderingInProgress())}
-
-
-def cmd_finish(resolve, args):
-    """After the renders: checks every proxy is there under its source name,
-    links them as proxies in this project when asked, and removes the
-    finished render jobs from the queue (failed ones stay, to retry). The
-    proxy timelines stay."""
-    project = open_project(resolve, args["project"])
-    pool = project.GetMediaPool()
-    link = bool(args.get("link"))
-    by_id = {c.GetUniqueId(): c for c in all_clips(pool.GetRootFolder())} if link else {}
-    rendered, linked, missing, other = 0, 0, [], []
-    for job in args.get("jobs", []):
-        expected = {os.path.basename(f["proxy"]) for f in job.get("files", [])}
-        for f in job.get("files", []):
-            if not os.path.exists(f["proxy"]):
-                missing.append(os.path.basename(f["proxy"]))
-                continue
-            rendered += 1
-            clip = by_id.get(f["clip"])
-            if clip and clip.LinkProxyMedia(f["proxy"]):
-                linked += 1
-        # Files Resolve wrote under another name: the conform would miss them.
-        try:
-            names = os.listdir(job.get("dir", ""))
-        except OSError:
-            names = []
-        ext = os.path.splitext(next(iter(expected), ""))[1]
-        other += [n for n in names if n.endswith(ext) and n not in expected]
-        if (project.GetRenderJobStatus(job["id"]) or {}).get("JobStatus") == "Complete":
-            project.DeleteRenderJob(job["id"])
-    return {"rendered": rendered, "linked": linked, "missing": missing, "renamed": sorted(other)}
-
-
 COMMANDS = {
     "status": cmd_status,
     "projects": cmd_projects,
     "project_info": cmd_project_info,
+    "timeline_options": cmd_timeline_options,
     "send": cmd_send,
-    "render_status": cmd_render_status,
-    "finish": cmd_finish,
 }
 
 

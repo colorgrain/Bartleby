@@ -147,6 +147,7 @@ mod verify_engine; // Checksum / MHL verification + post-verify MHL generation
 mod update_check;  // Asks GitHub whether a newer release is published (notification only)
 mod project;       // Projects (one per film): own settings + journal of every copy, Excel export
 mod email;         // Email at the end of a job: SMTP, attachments, outbox
+mod camera_files;  // The card's camera files: what a send takes, and what it leaves out
 mod resolve;       // DaVinci Resolve (Studio): import, timeline, proxies through its scripting API
 
 // Bring `Settings` into scope from the `settings` module.
@@ -422,6 +423,7 @@ fn main() {
             email_batch,
             resolve_call,
             paths_exist,
+            media_preview,
         ])
 
         // ── Application setup — runs once during initialisation ───────────────
@@ -998,6 +1000,10 @@ fn start_copy(
     let email_mode = if !settings_snapshot.email_to.trim().is_empty()
                      && (args.email == "send" || args.email == "batch") { args.email.clone() } else { String::new() };
     let email_on = !email_mode.is_empty();
+    if !args.email.is_empty() {
+        if email_on { log::info!("email: {} at the end of this job (to {})", email_mode, settings_snapshot.email_to.trim()); }
+        else { log::warn!("email: asked ({}) but no recipient is set", args.email); }
+    }
     let mut record: Option<project::JobRecord> = (journal_dir.is_some() || email_on).then(|| {
         let src_name = src_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let destinations = dst_paths.iter()
@@ -1292,6 +1298,7 @@ fn send_email(win: WebviewWindow, s: settings::Settings, project: String, jobs: 
     thread::spawn(move || {
         match email::send_jobs(&s, &project, &jobs) {
             Ok(email::Outcome::Sent) => {
+                log::info!("email sent to {} ({} job(s))", s.email_to.trim(), jobs.len());
                 email_log(&win, format!("✉  Email sent to {}\n", s.email_to.trim()));
                 // The way is open: send what was waiting.
                 let (sent, _, _) = email::flush_outbox(&s);
@@ -1330,6 +1337,17 @@ async fn resolve_call(cmd: String, args: serde_json::Value) -> Result<serde_json
     tauri::async_runtime::spawn_blocking(move || resolve::call(&cmd, args))
         .await
         .map_err(|e| resolve::ResolveError { code: "error".into(), message: e.to_string() })?
+}
+
+/// What a send to Resolve takes from a folder, and what it leaves
+/// out (the send window shows it; before the copy, on the job's source).
+#[tauri::command]
+async fn media_preview(media: String, proxy_folder: String) -> serde_json::Value {
+    tauri::async_runtime::spawn_blocking(move || {
+        let media = std::path::PathBuf::from(media);
+        let skip = camera_files::proxy_folder(&media, &proxy_folder);
+        camera_files::media_preview(&media, Some(&skip))
+    }).await.unwrap_or(serde_json::Value::Null)
 }
 
 /// Which of these paths exist (the Resolve window offers only copied folders).

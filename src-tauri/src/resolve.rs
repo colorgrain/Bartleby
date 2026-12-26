@@ -19,7 +19,7 @@ use serde_json::Value;
 const BRIDGE: &str = include_str!("resolve_bridge.py");
 
 /// Commands the bridge accepts (the JS side can ask for nothing else).
-pub const COMMANDS: &[&str] = &["status", "projects", "project_info", "send", "render_status", "finish"];
+pub const COMMANDS: &[&str] = &["status", "projects", "project_info", "timeline_options", "send"];
 
 /// An error for the Resolve window: `code` lets it pick its message
 /// (`not_installed`, `not_running`, `blocked`, `not_found`, `timeout`…).
@@ -106,7 +106,7 @@ fn script() -> Result<PathBuf, ResolveError> {
 
 /// How long a command may take (an import of many clips is slow).
 fn timeout_for(cmd: &str) -> Duration {
-    Duration::from_secs(match cmd { "send" => 900, "finish" => 300, _ => 90 })
+    Duration::from_secs(match cmd { "send" => 900, _ => 90 })
 }
 
 /// Runs one bridge command. Blocking: call from a blocking thread.
@@ -124,6 +124,15 @@ pub fn call(cmd: &str, args: Value) -> Result<Value, ResolveError> {
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     let mut child = command.spawn().map_err(|e| err("no_python", format!("{}: {}", py.display(), e)))?;
+    // A send imports the card's camera files only, listed here
+    // (camera_files.rs), not the whole folder: no thumbnails, no camera proxies.
+    let mut args = args;
+    if cmd == "send" {
+        if let Some(media) = args["media"].as_str().map(std::path::PathBuf::from) {
+            let skip = crate::camera_files::proxy_folder(&media, args["proxy"]["folder"].as_str().unwrap_or(""));
+            args["files"] = serde_json::json!(crate::camera_files::import_items(&media, Some(&skip)));
+        }
+    }
     let request = serde_json::json!({ "cmd": cmd, "args": args }).to_string();
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(request.as_bytes());

@@ -237,14 +237,14 @@
 
       <div id="btn-row">
         <button id="copy-btn" class="action-btn suggested">Copy</button>
-        <button id="queue-email-btn" class="icon-btn email-plane" title="Email when the whole queue is done">
-          <svg width="20" height="20"><use href="#ico-plane"/></svg>
-        </button>
         <button id="pause-btn" class="action-btn transport-btn hidden" title="Pause transfer">
           <svg width="18" height="18"><use href="#ico-pause"/></svg>
         </button>
         <button id="cancel-btn" class="action-btn danger transport-btn hidden" title="Cancel transfer">
           <svg width="18" height="18"><use href="#ico-stop"/></svg>
+        </button>
+        <button id="queue-email-btn" class="icon-btn email-plane" title="Email when the whole queue is done">
+          <svg width="20" height="20"><use href="#ico-plane"/></svg>
         </button>
       </div>
 
@@ -662,15 +662,18 @@
   <div class="modal resolve-modal" role="dialog" aria-modal="true">
     <div class="modal-header">Send to DaVinci Resolve</div>
     <div class="modal-body">
+      <div class="rv-head">
+        <label class="struct-field">
+          <span class="struct-field-label">Media</span>
+          <select id="rv-media" class="modal-input job-hash-select"></select>
+        </label>
+        <div class="send-preview hidden" id="send-preview"></div>
+      </div>
       <div class="rv-status" id="rv-status">
         <span id="rv-status-text">Connecting to DaVinci Resolve…</span>
         <button class="flat-btn hidden" id="rv-retry" type="button">Retry</button>
       </div>
       <div class="rv-form" id="rv-form">
-        <label class="struct-field">
-          <span class="struct-field-label">Media</span>
-          <select id="rv-media" class="modal-input job-hash-select"></select>
-        </label>
         <label class="struct-field">
           <span class="struct-field-label">Project</span>
           <select id="rv-project" class="modal-input job-hash-select"></select>
@@ -690,6 +693,24 @@
           <span class="struct-field-label">Timeline name</span>
           <input class="modal-input" id="rv-tl-name" type="text" spellcheck="false" />
         </label>
+        <div id="rv-fmt-rows" class="rv-rows">
+          <label class="struct-field">
+            <span class="struct-field-label">Timeline settings</span>
+            <select id="rv-tl-mode" class="modal-input job-hash-select">
+              <option value="project">Use project settings</option>
+              <option value="custom">Custom settings for this timeline</option>
+            </select>
+          </label>
+          <div class="struct-hint" id="rv-tl-hint"></div>
+          <div id="rv-tl-panel" class="rv-tl-panel hidden">
+            <div class="rv-tabs" role="tablist">
+              <button type="button" class="rv-tab active" data-tab="format">Format</button>
+              <button type="button" class="rv-tab" data-tab="color">Color</button>
+            </div>
+            <div class="rv-tab-body rv-rows" data-tab="format" id="rv-tab-format"></div>
+            <div class="rv-tab-body rv-rows hidden" data-tab="color" id="rv-tab-color"></div>
+          </div>
+        </div>
         <label class="toggle-label rv-proxy-toggle">
           <input type="checkbox" id="rv-proxy">
           <span class="toggle-track"><span class="toggle-thumb"></span></span>
@@ -746,20 +767,12 @@
             <span class="toggle-track"><span class="toggle-thumb"></span></span>
             <span>Write an ALE next to the proxies (Avid)</span>
           </label>
-          <label class="toggle-label">
-            <input type="checkbox" id="rv-link">
-            <span class="toggle-track"><span class="toggle-thumb"></span></span>
-            <span>Also link them as proxies in this Resolve project</span>
-          </label>
-          <div class="struct-hint">Rendered as individual clips: each file keeps its source name and timecode, and the reel name (the file name when the camera gives none), for the conform. The card's folders are kept.</div>
+          <div class="struct-hint">Only the card's camera files (one kind of video file: no thumbnails, no camera proxies) go on the job's timeline (created when none is chosen); shots of another size are scaled to fit, never cropped. One render job, queued in Resolve's render queue but not started: check it (change its settings if need be), then press Render on the Deliver page. Individual clips: each file keeps its source name and timecode, and the reel name (the file name when the camera gives none), for the conform. All proxies go into the one folder above.</div>
         </div>
-      </div>
-      <div class="rv-progress hidden" id="rv-progress">
-        <div class="job-progress-track"><div class="job-progress-fill" id="rv-progress-fill"></div></div>
-        <span class="job-progress-text" id="rv-progress-text"></span>
       </div>
     </div>
     <div class="modal-btn-row">
+      <button id="rv-unplan" class="action-btn hidden" title="Do not send this job's media when its copy ends">Don't send</button>
       <button id="rv-close" class="action-btn">Close</button>
       <button id="rv-send"  class="action-btn suggested">Send</button>
     </div>

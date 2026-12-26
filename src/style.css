@@ -1979,6 +1979,25 @@ body[data-os="macos"]   .win-btn { width: 13px; height: 13px; }
 .email-plane.on, .email-plane.on:hover { color: var(--accent); }
 .email-plane.muted { opacity: 0.3; }
 .email-plane:disabled { cursor: default; }
+#rv-dest-hint { white-space: pre-line; }
+/* What a send takes from the folder, and what it leaves out. */
+.send-preview { font-size: 0.92em; color: var(--text-dim); display: flex; flex-direction: column; gap: 4px; }
+.send-preview summary { cursor: pointer; color: var(--text); }
+.send-preview summary .why { color: var(--text-dim); }
+.send-preview ul { margin: 4px 0 2px 18px; padding: 0; max-height: 140px; overflow: auto; }
+.send-preview li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Rows inside the send window's sub-blocks keep the form's spacing. */
+.rv-rows { display: flex; flex-direction: column; gap: 8px; }
+.rv-tl-panel { border: 1px solid var(--separator); border-radius: var(--radius-sm); padding: 10px 12px 12px; }
+.rv-tabs { display: flex; gap: 4px; margin-bottom: 10px; }
+.rv-tab { border: none; background: transparent; color: var(--text-dim); padding: 4px 12px;
+          border-radius: var(--radius-sm); cursor: pointer; font: inherit; }
+.rv-tab:hover { color: var(--text); background: rgba(128,128,128,0.12); }
+.rv-tab.active { color: var(--text); background: rgba(128,128,128,0.18); }
+.rv-tl-panel .struct-field > select, .rv-tl-panel .struct-field > input { flex: 1; min-width: 0; }
+#rv-dest-hint.warn { color: var(--error); }
+/* A job whose media is sent to Resolve when its copy ends. */
+.job-resolve-btn.on, .job-resolve-btn.on:hover { color: var(--accent); }
 #queue-email-btn { width: 38px; height: 38px; }
 
 /* ── DaVinci Resolve window ──────────────────────────────────────────────── */
@@ -1997,5 +2016,6 @@ body[data-os="macos"]   .win-btn { width: 13px; height: 13px; }
 .rv-proxy-opts { display: flex; flex-direction: column; gap: 8px; padding-left: 12px;
   border-left: 2px solid rgba(128,128,128,0.25); }
 .rv-proxy-opts.hidden { display: none; }
-.rv-progress { display: flex; flex-direction: column; gap: 4px; margin-top: 12px; }
-.rv-progress.hidden { display: none; }
+.rv-head { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.rv-head .struct-field > select { flex: 1; min-width: 0; }
+.rv-pair input { flex: 1; min-width: 0; }
